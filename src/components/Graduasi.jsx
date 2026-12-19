@@ -203,7 +203,7 @@ export default function Graduasi({ kpmList = [], graduasiList = [], onNotify }) 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-white flex items-center gap-2">
-            <GraduationCap className="w-5 h-5 text-amber-400" />
+            <GraduationCap className="w-5 h-5 text-amber-400"/>
             Graduasi KPM
           </h2>
           <p className="text-xs text-blue-200/80">
@@ -216,7 +216,7 @@ export default function Graduasi({ kpmList = [], graduasiList = [], onNotify }) 
             onClick={handlePrintPdf}
             className="px-3 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1"
           >
-            <Printer className="w-3.5 h-3.5" /> PDF
+            <Printer className="w-3.5 h-3.5"/> PDF
           </button>
           <button
             type="button"
@@ -226,7 +226,7 @@ export default function Graduasi({ kpmList = [], graduasiList = [], onNotify }) 
             }}
             className="px-3 py-2 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1"
           >
-            <Download className="w-3.5 h-3.5" /> XLSX
+            <Download className="w-3.5 h-3.5"/> XLSX
           </button>
           <button
             type="button"
@@ -245,14 +245,14 @@ export default function Graduasi({ kpmList = [], graduasiList = [], onNotify }) 
         <div className="p-4 rounded-2xl bg-gradient-to-br from-amber-400/20 to-orange-500/10 border border-amber-400/30">
           <div className="flex items-center justify-between text-[11px] text-amber-200">
             <span>Total Graduasi</span>
-            <GraduationCap className="w-4 h-4" />
+            <GraduationCap className="w-4 h-4"/>
           </div>
           <div className="text-2xl font-extrabold text-white mt-1 tabular-nums">{summary.total}</div>
         </div>
         <div className="p-4 rounded-2xl bg-gradient-to-br from-purple-400/20 to-indigo-500/10 border border-purple-400/30">
           <div className="flex items-center justify-between text-[11px] text-purple-200">
             <span>PPSE</span>
-            <Layers className="w-4 h-4" />
+            <Layers className="w-4 h-4"/>
           </div>
           <div className="text-2xl font-extrabold text-purple-200 mt-1 tabular-nums">{summary.ppse}</div>
           <div className="text-[10px] text-purple-200/75">{summary.pctPpse}%</div>
@@ -260,7 +260,7 @@ export default function Graduasi({ kpmList = [], graduasiList = [], onNotify }) 
         <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-400/20 to-teal-500/10 border border-emerald-400/30">
           <div className="flex items-center justify-between text-[11px] text-emerald-200">
             <span>Mandiri</span>
-            <Award className="w-4 h-4" />
+            <Award className="w-4 h-4"/>
           </div>
           <div className="text-2xl font-extrabold text-emerald-200 mt-1 tabular-nums">{summary.mandiri}</div>
           <div className="text-[10px] text-emerald-200/75">{summary.pctMandiri}%</div>
@@ -268,7 +268,7 @@ export default function Graduasi({ kpmList = [], graduasiList = [], onNotify }) 
         <div className="p-4 rounded-2xl bg-gradient-to-br from-sky-400/20 to-cyan-500/10 border border-sky-400/30">
           <div className="flex items-center justify-between text-[11px] text-sky-200">
             <span>Alami</span>
-            <Leaf className="w-4 h-4" />
+            <Leaf className="w-4 h-4"/>
           </div>
           <div className="text-2xl font-extrabold text-sky-200 mt-1 tabular-nums">{summary.alami}</div>
           <div className="text-[10px] text-sky-200/75">{summary.pctAlami}%</div>
@@ -276,7 +276,7 @@ export default function Graduasi({ kpmList = [], graduasiList = [], onNotify }) 
         <div className="p-4 rounded-2xl bg-gradient-to-br from-slate-300/15 to-slate-500/10 border border-white/15">
           <div className="flex items-center justify-between text-[11px] text-slate-200">
             <span>Lainnya / Proses</span>
-            <Sparkles className="w-4 h-4" />
+            <Sparkles className="w-4 h-4"/>
           </div>
           <div className="text-2xl font-extrabold text-white mt-1 tabular-nums">{summary.lainnya}</div>
           <div className="text-[10px] text-slate-300/75">{summary.pctLainnya}%</div>
@@ -285,7 +285,7 @@ export default function Graduasi({ kpmList = [], graduasiList = [], onNotify }) 
 
       <div className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">
-          <Search className="w-4 h-4 text-blue-200/70 absolute left-3 top-2.5" />
+          <Search className="w-4 h-4 text-blue-200/70 absolute left-3 top-2.5"/>
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
