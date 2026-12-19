@@ -241,7 +241,6 @@ export default function App() {
     };
   }, [user]);
 
-  // KPM yang diperkaya agar konsisten di semua tab
   const enrichedKpmList = useMemo(
     () =>
       kpmList.map((k) => ({
@@ -254,7 +253,6 @@ export default function App() {
     [kpmList]
   );
 
-  // Anggota terhubung ke KPM (data asli di node `anggota` tetap dipertahankan)
   const linkedAnggotaList = useMemo(() => {
     const kpmById = new Map(enrichedKpmList.map((k) => [String(k.id), k]));
     const kpmByKK = new Map(
@@ -273,7 +271,6 @@ export default function App() {
     });
   }, [anggotaList, enrichedKpmList]);
 
-  // Pengurus terhubung ke KPM: menggabungkan data node `pengurus` + relasi KPM yang belum ada di `pengurus`
   const linkedPengurusList = useMemo(() => {
     const existingKeys = new Set(
       pengurusList.map(
@@ -342,11 +339,11 @@ export default function App() {
   }
 
   if (!user) {
-    return <Login onLoginSuccess={setUser} />;
+    return <Login onLoginSuccess="{setUser}"/>;
   }
 
   return (
-    <Layout menu={MENU} tab={tab} setTab={setTab} user={user} onLogout={() => signOut(auth)}>
+    <Layout menu="{MENU}" onLogout="{()" setTab="{setTab}" tab="{tab}" user="{user}"> signOut(auth)}>
       {toast && (
         <div className="fixed bottom-4 right-4 z-50 rounded-xl bg-emerald-600/95 text-white px-4 py-2.5 text-xs shadow-lg">
           <div className="font-bold">{toast.title}</div>
@@ -354,66 +351,26 @@ export default function App() {
         </div>
       )}
       {tab === "dashboard" && (
-        <Dashboard
-          kpmList={enrichedKpmList}
-          anggotaList={linkedAnggotaList}
-          pengurusList={linkedPengurusList}
-          berkasList={berkasList}
-          geotagList={geotagList}
-          kegiatanList={kegiatanList}
-        />
+        <Dashboard anggotaList="{linkedAnggotaList}" berkasList="{berkasList}" geotagList="{geotagList}" kegiatanList="{kegiatanList}" kpmList="{enrichedKpmList}" pengurusList="{linkedPengurusList}"/>
       )}
       {tab === "kpm" && (
-        <DataKPM
-          kpmList={enrichedKpmList}
-          extraColumns={kpmExtraColumns}
-          onNotify={notifySuccess}
-          onLocalSync={handleLocalSync}
-        />
+        <DataKPM extraColumns="{kpmExtraColumns}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
       )}
       {tab === "art" && (
-        <AnggotaKeluarga
-          kpmList={enrichedKpmList}
-          anggotaList={linkedAnggotaList}
-          extraColumns={artExtraColumns}
-          onNotify={notifySuccess}
-          onLocalSync={handleLocalSync}
-        />
+        <AnggotaKeluarga anggotaList="{linkedAnggotaList}" extraColumns="{artExtraColumns}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
       )}
       {tab === "pengurus" && (
-        <PengurusBantuan
-          pengurusList={linkedPengurusList}
-          kpmList={enrichedKpmList}
-          anggotaList={linkedAnggotaList}
-          onNotify={notifySuccess}
-          onLocalSync={handleLocalSync}
-        />
+        <PengurusBantuan anggotaList="{linkedAnggotaList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}" pengurusList="{linkedPengurusList}"/>
       )}
       {tab === "berkas" && (
-        <BerkasDrive
-          kpmList={enrichedKpmList}
-          berkasList={berkasList}
-          onNotify={notifySuccess}
-          onLocalSync={handleLocalSync}
-        />
+        <BerkasDrive berkasList="{berkasList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
       )}
       {tab === "geotag" && (
-        <Geotagging
-          kpmList={enrichedKpmList}
-          geotagList={geotagList}
-          onNotify={notifySuccess}
-          onLocalSync={handleLocalSync}
-        />
+        <Geotagging geotagList="{geotagList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
       )}
       {tab === "kegiatan" && (
-        <Kegiatan
-          kegiatanList={kegiatanList}
-          kpmList={enrichedKpmList}
-          onNotify={notifySuccess}
-          onLocalSync={handleLocalSync}
-        />
+        <Kegiatan kegiatanList="{kegiatanList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
       )}
     </Layout>
   );
 }
-```[cite: 10]
