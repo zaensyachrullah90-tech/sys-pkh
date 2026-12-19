@@ -212,7 +212,7 @@ export default function App() {
       writeLocalArray(STORAGE_KEYS.berkas, patch.berkasList);
     }
     if (Array.isArray(patch.geotagList)) {
-      setGeotagList(patch.geotagList);
+      setGeotagList(patch.geotags ? patch.geotags : patch.geotagList);
       writeLocalArray(STORAGE_KEYS.geotags, patch.geotagList);
     }
     if (Array.isArray(patch.kegiatanList)) {
@@ -381,11 +381,16 @@ export default function App() {
   }
 
   if (!user) {
-    return <Login onLoginSuccess="{setUser}"/>;
+    return <Login onLoginSuccess={setUser} />;
   }
 
   return (
-    <Layout menu="{MENU}" onLogout="{()" setTab="{setTab}" tab="{tab}" user="{user}"> signOut(auth)}
+    <Layout
+      menu={MENU}
+      tab={tab}
+      setTab={setTab}
+      user={user}
+      onLogout={() => signOut(auth)}
     >
       {toast && (
         <div className="fixed bottom-4 right-4 z-50 rounded-xl bg-emerald-600/95 text-white px-4 py-2.5 text-xs shadow-lg">
@@ -394,28 +399,75 @@ export default function App() {
         </div>
       )}
       {tab === "dashboard" && (
-        <Dashboard anggotaList="{linkedAnggotaList}" berkasList="{berkasList}" geotagList="{geotagList}" graduasiList="{graduasiSummary.list}" graduasiSummary="{graduasiSummary}" kegiatanList="{kegiatanList}" kpmList="{enrichedKpmList}" pengurusList="{linkedPengurusList}"/>
+        <Dashboard
+          kpmList={enrichedKpmList}
+          anggotaList={linkedAnggotaList}
+          pengurusList={linkedPengurusList}
+          graduasiList={graduasiSummary.list}
+          graduasiSummary={graduasiSummary}
+          berkasList={berkasList}
+          geotagList={geotagList}
+          kegiatanList={kegiatanList}
+        />
       )}
       {tab === "kpm" && (
-        <DataKPM extraColumns="{kpmExtraColumns}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
+        <DataKPM
+          kpmList={enrichedKpmList}
+          extraColumns={kpmExtraColumns}
+          onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
+        />
       )}
       {tab === "art" && (
-        <AnggotaKeluarga anggotaList="{linkedAnggotaList}" extraColumns="{artExtraColumns}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
+        <AnggotaKeluarga
+          kpmList={enrichedKpmList}
+          anggotaList={linkedAnggotaList}
+          extraColumns={artExtraColumns}
+          onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
+        />
       )}
       {tab === "pengurus" && (
-        <PengurusBantuan anggotaList="{linkedAnggotaList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}" pengurusList="{linkedPengurusList}"/>
+        <PengurusBantuan
+          pengurusList={linkedPengurusList}
+          kpmList={enrichedKpmList}
+          anggotaList={linkedAnggotaList}
+          onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
+        />
       )}
       {tab === "graduasi" && (
-        <Graduasi extraColumns="{kpmExtraColumns}" graduasiList="{graduasiSummary.list}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
+        <Graduasi
+          kpmList={enrichedKpmList}
+          graduasiList={graduasiSummary.list}
+          extraColumns={kpmExtraColumns}
+          onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
+        />
       )}
       {tab === "berkas" && (
-        <BerkasDrive berkasList="{berkasList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
+        <BerkasDrive
+          kpmList={enrichedKpmList}
+          berkasList={berkasList}
+          onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
+        />
       )}
       {tab === "geotag" && (
-        <Geotagging geotagList="{geotagList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
+        <Geotagging
+          kpmList={enrichedKpmList}
+          geotagList={geotagList}
+          onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
+        />
       )}
       {tab === "kegiatan" && (
-        <Kegiatan kegiatanList="{kegiatanList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
+        <Kegiatan
+          kegiatanList={kegiatanList}
+          kpmList={enrichedKpmList}
+          onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
+        />
       )}
     </Layout>
   );
