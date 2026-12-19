@@ -11,6 +11,7 @@ import PengurusBantuan from "./components/PengurusBantuan";
 import BerkasDrive from "./components/BerkasDrive";
 import Geotagging from "./components/Geotagging";
 import Kegiatan from "./components/Kegiatan";
+import Graduasi from "./components/Graduasi";
 import {
   LayoutDashboard,
   Users,
@@ -19,6 +20,7 @@ import {
   FolderOpen,
   MapPin,
   CalendarDays,
+  GraduationCap,
 } from "lucide-react";
 
 const MENU = [
@@ -29,6 +31,7 @@ const MENU = [
   { id: "berkas", label: "Berkas", icon: FolderOpen },
   { id: "geotag", label: "Geotag", icon: MapPin },
   { id: "kegiatan", label: "Kegiatan", icon: CalendarDays },
+  { id: "graduasi", label: "Graduasi", icon: GraduationCap },
 ];
 
 const VALID_TABS = new Set(MENU.map((m) => m.id));
@@ -98,6 +101,7 @@ export default function App() {
   const [berkasList, setBerkasList] = useState(() => readLocalArray("ebukbes_berkas"));
   const [geotagList, setGeotagList] = useState(() => readLocalArray("ebukbes_geotags"));
   const [kegiatanList, setKegiatanList] = useState(() => readLocalArray("ebukbes_kegiatan"));
+  const [graduasiList, setGraduasiList] = useState(() => readLocalArray("ebukbes_graduasi"));
 
   const [artExtraColumns, setArtExtraColumns] = useState(() => readLocalArray("ebukbes_art_cols"));
   const [toast, setToast] = useState(null);
@@ -183,6 +187,10 @@ export default function App() {
       setKegiatanList(patch.kegiatanList);
       localStorage.setItem("ebukbes_kegiatan", JSON.stringify(patch.kegiatanList));
     }
+    if (Array.isArray(patch.graduasiList)) {
+      setGraduasiList(patch.graduasiList);
+      localStorage.setItem("ebukbes_graduasi", JSON.stringify(patch.graduasiList));
+    }
   };
 
   useEffect(() => {
@@ -212,6 +220,7 @@ export default function App() {
     const u4 = bind("berkas", setBerkasList, "ebukbes_berkas");
     const u5 = bind("geotags", setGeotagList, "ebukbes_geotags");
     const u6 = bind("kegiatan", setKegiatanList, "ebukbes_kegiatan");
+    const u9 = bind("graduasi", setGraduasiList, "ebukbes_graduasi");
 
     const u7 = onValue(ref(db, "schema/artColumns"), (snap) => {
       const val = snap.val();
@@ -238,6 +247,7 @@ export default function App() {
       u6();
       u7();
       u8();
+      u9();
     };
   }, [user]);
 
@@ -408,6 +418,13 @@ export default function App() {
           kpmList={enrichedKpmList}
           onNotify={notifySuccess}
           onLocalSync={handleLocalSync}
+        />
+      )}
+      {tab === "graduasi" && (
+        <Graduasi
+          kpmList={enrichedKpmList}
+          graduasiList={graduasiList}
+          onNotify={notifySuccess}
         />
       )}
     </Layout>
