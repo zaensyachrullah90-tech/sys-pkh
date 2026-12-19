@@ -42,6 +42,7 @@ import {
   EyeOff,
   SlidersHorizontal,
   Sparkles,
+  KeyRound,
 } from "lucide-react";
 
 const PREFERRED_ORDER = [
@@ -660,6 +661,13 @@ function getColumnWidth(col) {
 export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, onNotify }) {
   const [isCrudUnlocked, setIsCrudUnlocked] = useState(false);
 
+  // Modal masuk Mode Admin dengan animasi
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [adminPinInput, setAdminPinInput] = useState("");
+  const [adminShowPin, setAdminShowPin] = useState(false);
+  const [adminErrorShake, setAdminErrorShake] = useState(false);
+  const [adminErrorText, setAdminErrorText] = useState("");
+
   const [viewport, setViewport] = useState(() => ({
     width: typeof window !== "undefined" ? window.innerWidth : 1280,
     height: typeof window !== "undefined" ? window.innerHeight : 800,
@@ -788,21 +796,26 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const tableScrollRef = useRef(null);
   const clearedByUserRef = useRef(false);
   const toastTimerRef = useRef({});
+  const remoteViewApplyRef = useRef(false);
+  const viewSyncTimerRef = useRef(null);
+  const lastViewTsRef = useRef(0);
 
   const pushToast = (title, message, variant = "success") => {
+    const duration = 4500;
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    setToasts((prev) => [...prev.slice(-3), { id, title, message, variant }]);
+    setToasts((prev) => [...prev.slice(-3), { id, title, message, variant, duration }]);
     onNotify?.(title, message);
 
     toastTimerRef.current[id] = window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
       delete toastTimerRef.current[id];
-    }, 4500);
+    }, duration);
   };
 
   useEffect(() => {
     return () => {
       Object.values(toastTimerRef.current).forEach((timerId) => window.clearTimeout(timerId));
+      if (viewSyncTimerRef.current) window.clearTimeout(viewSyncTimerRef.current);
     };
   }, []);
 
@@ -819,9 +832,12 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     if (isCrudUnlocked) return true;
     pushToast(
       "Mode View (Terkunci)",
-      `Klik ikon gembok Admin (${CRUD_UNLOCK_CODE}) untuk ${actionLabel}.`,
+      `Klik tombol Admin untuk ${actionLabel}.`,
       "error"
     );
+    setAdminErrorText("");
+    setAdminPinInput("");
+    setAdminModalOpen(true);
     return false;
   };
 
@@ -830,18 +846,60 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       setIsCrudUnlocked(false);
       setShowFieldConfig(false);
       setShowColsPanel(false);
+      setModalOpen(false);
+      setBulkModalOpen(false);
+      setFormatModalOpen(false);
       setSelectedIds([]);
       pushToast("Mode View Aktif", "Header hanya bisa urut & bekukan (freeze).", "info");
       return;
     }
-    const input = window.prompt("Masukkan kode akses Admin (6 digit):");
-    if (input === null) return;
-    if (String(input).trim() === CRUD_UNLOCK_CODE) {
+    setAdminErrorText("");
+    setAdminPinInput("");
+    setAdminModalOpen(true);
+  };
+
+  const handleSubmitAdminPin = (e) => {
+    e.preventDefault();
+    if (String(adminPinInput).trim() === CRUD_UNLOCK_CODE) {
       setIsCrudUnlocked(true);
-      pushToast("Admin Terbuka", "Ceklis, tambah, edit, hapus, import & kelola header aktif.", "success");
+      setAdminModalOpen(false);
+      setAdminPinInput("");
+      setAdminErrorText("");
+      pushToast(
+        "Admin Terbuka",
+        "Ceklis, tambah, edit, hapus, import & kelola header aktif.",
+        "success"
+      );
     } else {
-      pushToast("Akses Ditolak", "Kode Admin salah.", "error");
+      setAdminErrorText("Kode Admin salah. Coba lagi.");
+      setAdminErrorShake(true);
+      window.setTimeout(() => setAdminErrorShake(false), 450);
     }
+  };
+
+  // Sinkronisasi pengaturan tampilan (freeze, urutan, hide, deleted, fieldConfigs, pageSize) ke Firebase RTDB
+  const publishViewSettingsToFirebase = (override = {}) => {
+    if (remoteViewApplyRef.current) return;
+    const nowTs = Date.now();
+    lastViewTsRef.current = nowTs;
+
+    const payload = {
+      updatedAtMs: nowTs,
+      updatedAtWita: getWitaNow(),
+      customColumnOrder: override.customColumnOrder ?? customColumnOrder,
+      frozenColumns: override.frozenColumns ?? frozenColumns,
+      hiddenHeaders: override.hiddenHeaders ?? hiddenHeaders,
+      deletedHeaders: override.deletedHeaders ?? deletedHeaders,
+      fieldConfigs: override.fieldConfigs ?? fieldConfigs,
+      pageSize: override.pageSize ?? pageSize,
+    };
+
+    if (viewSyncTimerRef.current) window.clearTimeout(viewSyncTimerRef.current);
+    viewSyncTimerRef.current = window.setTimeout(() => {
+      set(ref(db, "schema/kpmViewSettings"), payload).catch(() => {
+        // fallback lokal tetap aman
+      });
+    }, 180);
   };
 
   useEffect(() => {
@@ -849,6 +907,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
     const kpmRef = ref(db, "kpm");
     const schemaRef = ref(db, "schema/kpmColumns");
+    const viewSettingsRef = ref(db, "schema/kpmViewSettings");
 
     const unsubKpm = onValue(
       kpmRef,
@@ -903,9 +962,64 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       }
     );
 
+    const unsubView = onValue(
+      viewSettingsRef,
+      (snapshot) => {
+        const cfg = snapshot.val();
+        if (!cfg || typeof cfg !== "object") return;
+        const remoteTs = Number(cfg.updatedAtMs || 0);
+        if (remoteTs && remoteTs <= lastViewTsRef.current) return;
+        lastViewTsRef.current = remoteTs || Date.now();
+
+        remoteViewApplyRef.current = true;
+        try {
+          if (Array.isArray(cfg.customColumnOrder)) {
+            const nextOrder = cfg.customColumnOrder.map(canonicalHeader).filter(Boolean);
+            setCustomColumnOrder(nextOrder);
+            safeSetStorage("ebukbes_col_order", JSON.stringify(nextOrder));
+          }
+          if (Array.isArray(cfg.frozenColumns)) {
+            const nextFrozen = cfg.frozenColumns.map(canonicalHeader).filter(Boolean);
+            setFrozenColumns(nextFrozen);
+            safeSetStorage("ebukbes_frozen_cols", JSON.stringify(nextFrozen));
+          }
+          if (Array.isArray(cfg.hiddenHeaders)) {
+            const nextHidden = cfg.hiddenHeaders.map(canonicalHeader).filter(Boolean);
+            setHiddenHeaders(nextHidden);
+            safeSetStorage("ebukbes_hidden_cols", JSON.stringify(nextHidden));
+          }
+          if (Array.isArray(cfg.deletedHeaders)) {
+            const nextDeleted = cfg.deletedHeaders.map(canonicalHeader).filter(Boolean);
+            setDeletedHeaders(nextDeleted);
+            safeSetStorage("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
+          }
+          if (cfg.fieldConfigs && typeof cfg.fieldConfigs === "object") {
+            setFieldConfigs(cfg.fieldConfigs);
+            safeSetStorage("ebukbes_field_configs", JSON.stringify(cfg.fieldConfigs));
+          }
+          if (cfg.pageSize !== undefined) {
+            const ps =
+              cfg.pageSize === "ALL"
+                ? "ALL"
+                : [25, 50, 100].includes(Number(cfg.pageSize))
+                ? Number(cfg.pageSize)
+                : 25;
+            setPageSize(ps);
+            safeSetStorage("ebukbes_kpm_pagesize", String(ps));
+          }
+        } finally {
+          window.setTimeout(() => {
+            remoteViewApplyRef.current = false;
+          }, 80);
+        }
+      },
+      () => {}
+    );
+
     return () => {
       unsubKpm();
       unsubSchema();
+      unsubView();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1046,10 +1160,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
     setFieldConfigs(nextConfigs);
     safeSetStorage("ebukbes_field_configs", JSON.stringify(nextConfigs));
+    publishViewSettingsToFirebase({ fieldConfigs: nextConfigs });
     setCustomSelectFields((prev) => ({ ...prev, [target]: false }));
     pushToast(
       "Aturan Field Tersimpan",
-      `Tipe field "${target}" diset ke ${configType.toUpperCase()}.`,
+      `Tipe field "${target}" diset ke ${configType.toUpperCase()} (sinkron semua device).`,
       "success"
     );
   };
@@ -1061,9 +1176,12 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       const exists = prev.includes(target);
       const next = exists ? prev.filter((c) => c !== target) : [...prev, target];
       safeSetStorage("ebukbes_frozen_cols", JSON.stringify(next));
+      publishViewSettingsToFirebase({ frozenColumns: next });
       pushToast(
         exists ? "Freeze Dilepas" : "Kolom Dibekukan",
-        exists ? `Freeze "${target}" dilepas.` : `Kolom "${target}" dikunci di kiri.`,
+        exists
+          ? `Freeze "${target}" dilepas (sinkron semua device).`
+          : `Kolom "${target}" dikunci di kiri (sinkron semua device).`,
         "info"
       );
       return next;
@@ -1078,6 +1196,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       const exists = prev.includes(target);
       const next = exists ? prev.filter((c) => c !== target) : [...prev, target];
       safeSetStorage("ebukbes_hidden_cols", JSON.stringify(next));
+      publishViewSettingsToFirebase({ hiddenHeaders: next });
       pushToast(
         exists ? "Header Ditampilkan" : "Header Disembunyikan",
         exists ? `Header "${target}" dimunculkan.` : `Header "${target}" disembunyikan.`,
@@ -1097,6 +1216,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     next.splice(targetIdx, 0, picked);
     setCustomColumnOrder(next);
     safeSetStorage("ebukbes_col_order", JSON.stringify(next));
+    publishViewSettingsToFirebase({ customColumnOrder: next });
     pushToast("Urutan Diperbarui", `Header "${col}" digeser ke posisi ${targetIdx + 1}.`, "info");
   };
 
@@ -1116,6 +1236,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     next.splice(toIdx, 0, picked);
     setCustomColumnOrder(next);
     safeSetStorage("ebukbes_col_order", JSON.stringify(next));
+    publishViewSettingsToFirebase({ customColumnOrder: next });
     pushToast("Urutan Diperbarui", `Header "${dragCol}" dipindahkan ke "${targetCol}".`, "info");
     setDragCol(null);
   };
@@ -1123,6 +1244,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const resetColumnOrder = () => {
     setCustomColumnOrder([]);
     safeRemoveStorage("ebukbes_col_order");
+    publishViewSettingsToFirebase({ customColumnOrder: [] });
     pushToast("Urutan Direset", "Urutan header dikembalikan ke default.", "info");
   };
 
@@ -1425,6 +1547,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     const nextDeleted = deletedHeaders.filter((h) => canonicalHeader(h) !== key);
     setDeletedHeaders(nextDeleted);
     safeSetStorage("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
+    publishViewSettingsToFirebase({ deletedHeaders: nextDeleted });
 
     const nextExtra = Array.from(
       new Set([...columns.filter((c) => !BASE_KPM_COLUMNS.includes(c)), key])
@@ -1477,12 +1600,21 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     setHiddenHeaders(nextHidden);
     safeSetStorage("ebukbes_hidden_cols", JSON.stringify(nextHidden));
 
+    let nextConfigs = fieldConfigs;
     if (fieldConfigs[oldKey]) {
-      const nextCfg = { ...fieldConfigs, [newKey]: fieldConfigs[oldKey] };
-      delete nextCfg[oldKey];
-      setFieldConfigs(nextCfg);
-      safeSetStorage("ebukbes_field_configs", JSON.stringify(nextCfg));
+      nextConfigs = { ...fieldConfigs, [newKey]: fieldConfigs[oldKey] };
+      delete nextConfigs[oldKey];
+      setFieldConfigs(nextConfigs);
+      safeSetStorage("ebukbes_field_configs", JSON.stringify(nextConfigs));
     }
+
+    publishViewSettingsToFirebase({
+      deletedHeaders: nextDeleted,
+      customColumnOrder: nextOrder,
+      frozenColumns: nextFrozen,
+      hiddenHeaders: nextHidden,
+      fieldConfigs: nextConfigs,
+    });
 
     const nextExtra = Array.from(
       new Set(
@@ -1530,12 +1662,21 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     setHiddenHeaders(nextHidden);
     safeSetStorage("ebukbes_hidden_cols", JSON.stringify(nextHidden));
 
+    let nextConfigs = fieldConfigs;
     if (fieldConfigs[target]) {
-      const nextCfg = { ...fieldConfigs };
-      delete nextCfg[target];
-      setFieldConfigs(nextCfg);
-      safeSetStorage("ebukbes_field_configs", JSON.stringify(nextCfg));
+      nextConfigs = { ...fieldConfigs };
+      delete nextConfigs[target];
+      setFieldConfigs(nextConfigs);
+      safeSetStorage("ebukbes_field_configs", JSON.stringify(nextConfigs));
     }
+
+    publishViewSettingsToFirebase({
+      deletedHeaders: nextDeleted,
+      customColumnOrder: nextOrder,
+      frozenColumns: nextFrozen,
+      hiddenHeaders: nextHidden,
+      fieldConfigs: nextConfigs,
+    });
 
     const deleteFieldPatch = {};
     const nextList = normalizedKpmList.map((row) => {
@@ -1733,9 +1874,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
       const newlyAddedHeaders = uploadedHeaders.filter((h) => !existingSystemHeaders.has(h));
 
+      let nextDeleted = deletedHeaders;
       if (uploadedHeaders.length > 0) {
         const uploadedSet = new Set(uploadedHeaders);
-        const nextDeleted = deletedHeaders.filter((h) => !uploadedSet.has(canonicalHeader(h)));
+        nextDeleted = deletedHeaders.filter((h) => !uploadedSet.has(canonicalHeader(h)));
         setDeletedHeaders(nextDeleted);
         safeSetStorage("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
       }
@@ -1751,6 +1893,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       const alignedOrder = Array.from(new Set([...PREFERRED_ORDER, ...uploadedHeaders]));
       setCustomColumnOrder(alignedOrder);
       safeSetStorage("ebukbes_col_order", JSON.stringify(alignedOrder));
+      publishViewSettingsToFirebase({
+        deletedHeaders: nextDeleted,
+        customColumnOrder: alignedOrder,
+      });
 
       safeSetStorage("ebukbes_kpm", JSON.stringify(uniqueRows));
       safeSetStorage("ebukbes_cols", JSON.stringify(mergedExtra));
@@ -1845,27 +1991,145 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     <div className="space-y-4">
       <style>{`
         @keyframes toast3dIn {
-          0% { opacity: 0; transform: translate3d(24px, -16px, -40px) rotateX(12deg) scale(0.94); }
+          0% { opacity: 0; transform: translate3d(28px, -18px, -48px) rotateX(14deg) scale(0.92); }
           100% { opacity: 1; transform: translate3d(0, 0, 0) rotateX(0deg) scale(1); }
         }
+        @keyframes toastProgress {
+          0% { transform: scaleX(1); }
+          100% { transform: scaleX(0); }
+        }
+        @keyframes adminModalPop {
+          0% { opacity: 0; transform: translateY(18px) scale(0.94); }
+          100% { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        @keyframes adminShake {
+          0%, 100% { transform: translateX(0); }
+          20% { transform: translateX(-8px); }
+          40% { transform: translateX(8px); }
+          60% { transform: translateX(-6px); }
+          80% { transform: translateX(6px); }
+        }
         .toast-3d {
-          animation: toast3dIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
-          box-shadow: 0 20px 45px -12px rgba(2, 6, 23, 0.85), 0 0 0 1px rgba(255,255,255,0.08) inset, 0 8px 0 -4px rgba(15, 23, 42, 0.7);
+          animation: toast3dIn 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+          box-shadow: 0 22px 50px -12px rgba(2, 6, 23, 0.9), 0 0 0 1px rgba(255,255,255,0.1) inset, 0 8px 0 -4px rgba(15, 23, 42, 0.75);
+        }
+        .toast-bar {
+          transform-origin: left center;
+          animation: toastProgress var(--toast-ms, 4500ms) linear forwards;
+        }
+        .admin-modal-anim {
+          animation: adminModalPop 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+        }
+        .admin-shake {
+          animation: adminShake 0.42s ease-in-out;
         }
         .kpm-scroll-box {
           -webkit-overflow-scrolling: touch;
           overscroll-behavior-x: contain;
           overscroll-behavior-y: auto;
+          touch-action: pan-x pan-y;
+        }
+        .kpm-sticky-cell {
+          touch-action: pan-x pan-y;
         }
       `}</style>
 
+      {/* Modal Masuk Mode Admin (Animasi Modern) */}
+      {adminModalOpen && (
+        <div className="fixed inset-0 z-[110] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4">
+          <div
+            className={`admin-modal-anim ${
+              adminErrorShake ? "admin-shake" : ""
+            } glass-blue w-full max-w-sm rounded-3xl p-6 border border-amber-400/40 shadow-[0_28px_70px_rgba(2,6,23,0.9)] space-y-4`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-400/25 to-orange-500/20 border border-amber-300/50 flex items-center justify-center text-amber-300 shadow-inner">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-white tracking-wide">
+                    Masuk Mode Admin
+                  </h3>
+                  <p className="text-[11px] text-blue-200/80">
+                    Buka ceklis, CRUD, import & kelola header
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup modal Admin"
+                onClick={() => setAdminModalOpen(false)}
+                className="p-1 rounded-lg text-blue-200 hover:text-white hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitAdminPin} className="space-y-3">
+              <div className="relative">
+                <input
+                  type={adminShowPin ? "text" : "password"}
+                  inputMode="numeric"
+                  autoFocus
+                  maxLength={12}
+                  value={adminPinInput}
+                  onChange={(e) => {
+                    setAdminPinInput(e.target.value);
+                    if (adminErrorText) setAdminErrorText("");
+                  }}
+                  placeholder="Masukkan kode akses Admin..."
+                  className="w-full px-3.5 py-2.5 pr-10 rounded-xl bg-slate-950/85 border border-amber-300/35 text-sm text-white tracking-widest focus:outline-none focus:border-amber-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => setAdminShowPin((v) => !v)}
+                  className="absolute right-2.5 top-2.5 text-blue-200/75 hover:text-white"
+                  title={adminShowPin ? "Sembunyikan kode" : "Lihat kode"}
+                >
+                  {adminShowPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+
+              {adminErrorText && (
+                <div className="px-3 py-2 rounded-xl bg-rose-500/20 border border-rose-400/45 text-rose-200 text-[11px] flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{adminErrorText}</span>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setAdminModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-xs text-slate-200"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="btn-orange-gloss px-5 py-2 rounded-xl text-xs font-bold text-white inline-flex items-center gap-1.5 shadow-lg"
+                >
+                  <Unlock className="w-3.5 h-3.5" /> Buka Admin
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Toast & Notifikasi 3D Modern */}
       {toasts.length > 0 && (
-        <div className="fixed top-4 right-4 z-[100] flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2rem)] pointer-events-none [perspective:900px]">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-4 right-4 z-[100] flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2rem)] pointer-events-none [perspective:900px]"
+        >
           {toasts.map((t) => (
             <div
               key={t.id}
-              className={`toast-3d pointer-events-auto p-3.5 rounded-2xl border backdrop-blur-xl flex items-start gap-2.5 text-xs ${
+              style={{ "--toast-ms": `${t.duration || 4500}ms` }}
+              className={`toast-3d relative overflow-hidden pointer-events-auto p-3.5 rounded-2xl border backdrop-blur-xl flex items-start gap-2.5 text-xs ${
                 t.variant === "error"
                   ? "bg-gradient-to-br from-rose-950/95 to-red-900/90 border-rose-400/60 text-rose-100"
                   : t.variant === "info"
@@ -1892,6 +2156,15 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
               >
                 <X className="w-3.5 h-3.5" />
               </button>
+              <span
+                className={`toast-bar absolute bottom-0 left-0 right-0 h-[3px] ${
+                  t.variant === "error"
+                    ? "bg-rose-400/80"
+                    : t.variant === "info"
+                    ? "bg-cyan-300/80"
+                    : "bg-emerald-300/80"
+                }`}
+              />
             </div>
           ))}
         </div>
@@ -1907,18 +2180,22 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
             <button
               type="button"
               onClick={handleToggleLock}
-              className={`px-2.5 py-1 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 border transition shadow-md ${
+              className={`px-2.5 py-1 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 border transition-all duration-300 shadow-md ${
                 isCrudUnlocked
-                  ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/45 hover:bg-emerald-500/30"
-                  : "bg-slate-900/90 text-amber-300 border-amber-400/45 hover:bg-slate-800"
+                  ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/45 hover:bg-emerald-500/30 ring-2 ring-emerald-400/25"
+                  : "bg-slate-900/90 text-amber-300 border-amber-400/45 hover:bg-slate-800 hover:scale-[1.02]"
               }`}
               title={
                 isCrudUnlocked
                   ? "Klik untuk mengunci Admin (kembali ke View)"
-                  : `Klik untuk masuk Admin (kode ${CRUD_UNLOCK_CODE})`
+                  : "Klik untuk masuk Mode Admin"
               }
             >
-              {isCrudUnlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+              {isCrudUnlocked ? (
+                <Unlock className="w-3.5 h-3.5 animate-pulse" />
+              ) : (
+                <Lock className="w-3.5 h-3.5" />
+              )}
               {isCrudUnlocked ? "Admin Aktif" : "Mode View"}
             </button>
             {(loadingDb || busySync) && (
@@ -1927,7 +2204,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           </h2>
           <p className="text-xs text-blue-200/80">
             {effectiveDisplayColumns.length} Tampil · {hiddenHeaders.length} Hidden ·{" "}
-            {frozenColumns.length} Freeze ({frozenColumns.join(", ") || "tidak ada"}) ·{" "}
+            {frozenColumns.length} Freeze ({frozenColumns.join(", ") || "tidak ada"}) · Realtime Sync ·{" "}
             {isCrudUnlocked ? "Mode Admin Penuh" : "Mode View (Urut, Freeze & Export)"}
           </p>
         </div>
@@ -2133,6 +2410,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     onClick={() => {
                       setHiddenHeaders([]);
                       safeRemoveStorage("ebukbes_hidden_cols");
+                      publishViewSettingsToFirebase({ hiddenHeaders: [] });
                       pushToast("Header Ditampilkan", "Semua header yang di-hide dimunculkan kembali.", "success");
                     }}
                     className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/30 text-sky-200 hover:bg-sky-500/30"
@@ -2146,6 +2424,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     onClick={() => {
                       setFrozenColumns([]);
                       safeRemoveStorage("ebukbes_frozen_cols");
+                      publishViewSettingsToFirebase({ frozenColumns: [] });
                       pushToast("Freeze Dilepas", "Semua Freeze kolom dilepas.", "info");
                     }}
                     className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/30 text-amber-200 hover:bg-amber-500/30"
@@ -2299,6 +2578,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
               onClick={() => {
                 setPageSize(opt);
                 safeSetStorage("ebukbes_kpm_pagesize", String(opt));
+                publishViewSettingsToFirebase({ pageSize: opt });
               }}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
                 pageSize === opt
@@ -2325,20 +2605,27 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         )}
       </div>
 
-      {/* Tabel: di mobile scroll vertikal halaman tetap bebas, horizontal geser di dalam box; di desktop scroll 2 arah */}
+      {/* Tabel: di mobile scroll vertikal halaman tetap bebas meski kolom di-freeze, horizontal geser di dalam box */}
       <div className="glass-blue rounded-2xl overflow-hidden border border-cyan-400/20 shadow-2xl">
         <div
-  ref={tableScrollRef}
-  className="kpm-scroll-box w-full overflow-x-auto overflow-y-auto max-h-[62dvh] md:max-h-[72dvh] overscroll-contain touch-pan-x touch-pan-y"
->
-
+          ref={tableScrollRef}
+          className={`kpm-scroll-box w-full overflow-x-auto ${
+            isMobilePortrait
+              ? "max-h-none overflow-y-visible overscroll-y-auto"
+              : "max-h-[65dvh] md:max-h-[72dvh] overflow-y-auto overscroll-y-auto"
+          }`}
+        >
           <table className="w-full text-left text-xs border-collapse min-w-[680px]">
-            <thead className="sticky top-0 z-30 bg-[#0A244D] text-orange-200 uppercase text-[10px] tracking-wider">
+            <thead
+              className={`${
+                isMobilePortrait ? "relative" : "sticky top-0"
+              } z-30 bg-[#0A244D] text-orange-200 uppercase text-[10px] tracking-wider`}
+            >
               <tr>
                 {isCrudUnlocked && (
                   <th
                     style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
-                    className="p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-50 bg-[#0A244D]"
+                    className="kpm-sticky-cell p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-50 bg-[#0A244D]"
                   >
                     <button
                       type="button"
@@ -2360,7 +2647,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     minWidth: NO_COL_WIDTH,
                     left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0,
                   }}
-                  className="p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-50 bg-[#0A244D]"
+                  className="kpm-sticky-cell p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-50 bg-[#0A244D]"
                 >
                   NO
                 </th>
@@ -2381,7 +2668,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                         minWidth: colW,
                         ...(isFrozen ? { left: effectiveFrozenLeftMap[col] } : {}),
                       }}
-                      className={`p-2.5 sm:p-3 border-b border-blue-300/20 whitespace-nowrap group ${
+                      className={`kpm-sticky-cell p-2.5 sm:p-3 border-b border-blue-300/20 whitespace-nowrap group ${
                         isCrudUnlocked && !isCompactViewport
                           ? "cursor-grab active:cursor-grabbing"
                           : ""
@@ -2510,7 +2797,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     {isCrudUnlocked && (
                       <td
                         style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
-                        className={`p-2.5 sm:p-3 sticky z-20 border-r border-blue-300/10 ${rowBg}`}
+                        className={`kpm-sticky-cell p-2.5 sm:p-3 sticky z-20 border-r border-blue-300/10 ${rowBg}`}
                       >
                         <button
                           type="button"
@@ -2531,7 +2818,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                         minWidth: NO_COL_WIDTH,
                         left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0,
                       }}
-                      className={`p-2.5 sm:p-3 sticky z-20 border-r border-blue-300/10 text-blue-200/70 ${rowBg}`}
+                      className={`kpm-sticky-cell p-2.5 sm:p-3 sticky z-20 border-r border-blue-300/10 text-blue-200/70 ${rowBg}`}
                     >
                       {pageStartIdx + idx + 1}
                     </td>
@@ -2556,7 +2843,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                             minWidth: colW,
                             ...(isFrozen ? { left: effectiveFrozenLeftMap[col] } : {}),
                           }}
-                          className={`p-2.5 sm:p-3 whitespace-nowrap ${
+                          className={`kpm-sticky-cell p-2.5 sm:p-3 whitespace-nowrap ${
                             isFrozen
                               ? `sticky z-30 border-r border-amber-400/35 shadow-[2px_0_8px_rgba(2,6,23,0.5)] ${
                                   checked ? "bg-[#2C2A18]" : "bg-[#0C254F]"
@@ -2607,7 +2894,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     colSpan={effectiveDisplayColumns.length + (isCrudUnlocked ? 3 : 1)}
                     className="p-6 text-center text-blue-200/70"
                   >
-                    Belum ada data KPM. Buka gembok Admin (<b>{CRUD_UNLOCK_CODE}</b>) lalu klik <b>Upload Excel</b> atau <b>Tambah KPM</b>.
+                    Belum ada data KPM. Buka Mode Admin (<b>{CRUD_UNLOCK_CODE}</b>) lalu klik <b>Upload Excel</b> atau <b>Tambah KPM</b>.
                   </td>
                 </tr>
               )}
