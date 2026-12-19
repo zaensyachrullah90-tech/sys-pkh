@@ -1,0 +1,3020 @@
+﻿import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ref, update, remove, onValue, set } from "firebase/database";
+import * as XLSX from "xlsx";
+import { db } from "../config/firebase";
+import {
+  BASE_KPM_COLUMNS,
+  normalizeKey,
+  parseExcelSmart,
+  exportRowsToExcel,
+  exportRowsToCSV,
+  getWitaNow,
+  sanitizeFirebaseObject,
+} from "../services/excelService";
+import {
+  Upload,
+  Search,
+  Plus,
+  Pencil,
+  Trash2,
+  Download,
+  Columns,
+  X,
+  CheckCircle2,
+  AlertTriangle,
+  Printer,
+  RotateCcw,
+  Layers,
+  Wand2,
+  CheckSquare,
+  Square,
+  ShieldCheck,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  Lock,
+  Unlock,
+  Pin,
+  PinOff,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  SlidersHorizontal,
+} from "lucide-react";
+
+const PREFERRED_ORDER = [
+  "NO KK",
+  "NIK",
+  "NAMA",
+  "KABUPATEN",
+  "KECAMATAN",
+  "DESA/KELURAHAN",
+  "NAMA KEPALA KELUARGA",
+  "NIK PENGURUS PKH",
+  "NAMA PENGURUS",
+  "ISTRI",
+  "TTL",
+  "ALAMAT",
+  "RT RW",
+  "RT",
+  "RW",
+  "DESIL",
+  "KOHOR",
+  "NO REK",
+  "BANK",
+  "KOMPONEN",
+  "BANTUAN",
+  "USAHA",
+  "MINAT BAKAT",
+  "GRADUASI",
+  "KET EKONOMI",
+  "KET GRADUASI",
+  "STATUS PERLINSOS",
+  "STATUS",
+  "NO.TELPOM",
+  "NO HP",
+  "UPDATE_WITA",
+];
+
+const HEADER_ALIASES = {
+  "NO KK": [
+    "no kk",
+    "nomor kk",
+    "no_kk",
+    "nokk",
+    "kk",
+    "no. kk",
+    "no. kartu keluarga",
+    "nomor kartu keluarga",
+  ],
+  NIK: ["nik", "no nik", "nomor nik", "no_nik", "nik kpm"],
+  NAMA: ["nama", "nama kpm", "nama lengkap", "nama penerima", "kepala keluarga", "nama kepala keluarga"],
+  KABUPATEN: ["kabupaten", "kab", "kab.", "kabupaten/kota", "kota", "daerah"],
+  KECAMATAN: ["kecamatan", "kec", "kec.", "nama kecamatan"],
+  "DESA/KELURAHAN": [
+    "desa/kelurahan",
+    "desa",
+    "kelurahan",
+    "desa kelurahan",
+    "nama desa",
+    "nama kelurahan",
+    "kampung",
+    "desakelurahan",
+  ],
+  "NAMA KEPALA KELUARGA": [
+    "nama kepala keluarga",
+    "kepala keluarga",
+    "nama",
+    "nama kpm",
+    "kk nama",
+    "nama kk",
+  ],
+  "NIK PENGURUS PKH": [
+    "nik pengurus pkh",
+    "nik pengurus",
+    "nik pkh",
+    "no nik pengurus",
+  ],
+  "NAMA PENGURUS": [
+    "nama pengurus",
+    "pengurus pkh",
+    "pengurus",
+    "nama pendamping",
+  ],
+  TTL: ["ttl", "tempat tanggal lahir", "tempat/tanggal lahir", "tgl lahir"],
+  ALAMAT: ["alamat", "alamat lengkap", "alamat rumah", "dusun"],
+  "RT RW": ["rt rw", "rt/rw", "rt_rw", "rtrw"],
+  RT: ["rt"],
+  RW: ["rw"],
+  DESIL: ["desil"],
+  KOHOR: ["kohor", "kohort", "no kohor"],
+  "NO REK": ["no rek", "no. rek", "nomor rekening", "no rekening", "rekening"],
+  BANK: ["bank", "nama bank"],
+  KOMPONEN: ["komponen", "komponen pkh", "jenis komponen"],
+  BANTUAN: ["bantuan", "jenis bantuan"],
+  USAHA: ["usaha", "jenis usaha", "usaha kpm"],
+  "MINAT BAKAT": ["minat bakat", "minat/bakat", "bakat"],
+  GRADUASI: ["graduasi", "status graduasi"],
+  "KET EKONOMI": ["ket ekonomi", "keterangan ekonomi"],
+  "NO.TELPOM": [
+    "no.telpom",
+    "no telpon",
+    "no. telpon",
+    "no hp",
+    "no. hp",
+    "hp",
+    "wa",
+    "no wa",
+    "telepon",
+    "telp",
+    "kontak",
+  ],
+  "NO HP": [
+    "no hp",
+    "no. hp",
+    "no.telpom",
+    "no telpon",
+    "hp",
+    "wa",
+    "no wa",
+    "telepon",
+    "telp",
+    "kontak",
+  ],
+  ISTRI: ["istri", "pasangan", "nama istri", "suami/istri"],
+  "KET GRADUASI": ["ket graduasi", "keterangan graduasi", "catatan graduasi"],
+  "STATUS PERLINSOS": ["status perlinsos", "perlinsos", "status bansos"],
+  STATUS: ["status", "status kpm", "status bantuan", "keterangan"],
+  UPDATE_WITA: ["update_wita", "update wita", "updated_at", "tanggal update"],
+};
+
+const DROPDOWN_PRESETS = {
+  DESIL: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
+  BANK: ["BRI", "BNI", "MANDIRI", "BTN", "BANK KALSEL", "BSI"],
+  GRADUASI: ["BELUM", "PROSES", "MANDIRI", "SEJAHTERA", "ALAMI"],
+  STATUS: ["AKTIF", "TIDAK AKTIF", "MENINGGAL", "PINDAH", "GRADUASI"],
+  "STATUS PERLINSOS": ["AKTIF", "NONAKTIF", "TERVERIFIKASI", "SUSPEND"],
+};
+
+const SYSTEM_META_KEYS = new Set([
+  "id",
+  "updatedAt",
+  "createdAt",
+  "kepalaKeluarga",
+  "noKK",
+  "nik",
+  "desa",
+]);
+
+const HIDDEN_DISPLAY_HEADERS = new Set(["NO", "ID", "UPDATEDAT", "CREATEDAT"]);
+const CRUD_UNLOCK_CODE = "123456";
+
+function encodeFbKey(rawKey) {
+  return String(rawKey ?? "")
+    .replace(/%/g, "%25")
+    .replace(/\//g, "__SLASH__")
+    .replace(/\./g, "__DOT__")
+    .replace(/#/g, "__HASH__")
+    .replace(/\$/g, "__DOLLAR__")
+    .replace(/\[/g, "__LBRACKET__")
+    .replace(/\]/g, "__RBRACKET__");
+}
+
+function decodeFbKey(encodedKey) {
+  return String(encodedKey ?? "")
+    .replace(/__SLASH__/g, "/")
+    .replace(/__DOT__/g, ".")
+    .replace(/__HASH__/g, "#")
+    .replace(/__DOLLAR__/g, "$")
+    .replace(/__LBRACKET__/g, "[")
+    .replace(/__RBRACKET__/g, "]")
+    .replace(/%25/g, "%");
+}
+
+function flattenAndDecodeFirebaseRow(obj = {}, prefix = "") {
+  const result = {};
+  if (!obj || typeof obj !== "object") return result;
+
+  for (const [rawKey, value] of Object.entries(obj)) {
+    const decodedKey = decodeFbKey(rawKey);
+    const fullKey = prefix ? `${prefix}/${decodedKey}` : decodedKey;
+
+    if (
+      value !== null &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      Object.keys(value).length > 0
+    ) {
+      Object.assign(result, flattenAndDecodeFirebaseRow(value, fullKey));
+    } else {
+      result[fullKey] = value === null || value === undefined ? "" : value;
+    }
+  }
+  return result;
+}
+
+function prepareRowForFirebase(row = {}) {
+  const cleaned = sanitizeFirebaseObject ? sanitizeFirebaseObject(row) : { ...row };
+  const safeObj = {};
+  for (const [k, v] of Object.entries(cleaned)) {
+    if (v === undefined || k === "NO") continue;
+    safeObj[encodeFbKey(k)] = v === null ? "" : v;
+  }
+  return safeObj;
+}
+
+function cleanHeaderLabel(raw) {
+  return String(raw ?? "")
+    .replace(/\u00A0/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function compactKey(raw) {
+  return cleanHeaderLabel(raw)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+function canonicalHeader(rawKey) {
+  const cleaned = cleanHeaderLabel(rawKey);
+  if (!cleaned) return "";
+  const lower = cleaned.toLowerCase();
+  const compact = compactKey(cleaned);
+
+  for (const [target, aliases] of Object.entries(HEADER_ALIASES)) {
+    if (
+      lower === target.toLowerCase() ||
+      compact === compactKey(target) ||
+      aliases.some((a) => lower === a || compact === compactKey(a))
+    ) {
+      return target;
+    }
+  }
+  return cleaned.toUpperCase();
+}
+
+function getCellValue(row, col) {
+  if (!row || typeof row !== "object") return "";
+  if (row[col] !== undefined && row[col] !== null && String(row[col]).trim() !== "") {
+    return row[col];
+  }
+  const targetCompact = compactKey(col);
+  const aliases = HEADER_ALIASES[col] || [];
+  const candidateCompacts = new Set([targetCompact, ...aliases.map((a) => compactKey(a))]);
+
+  for (const [k, v] of Object.entries(row)) {
+    if (SYSTEM_META_KEYS.has(k)) continue;
+    if (v === undefined || v === null || String(v).trim() === "") continue;
+    const kc = compactKey(k);
+    if (candidateCompacts.has(kc) || kc === compactKey(normalizeKey(col))) {
+      return v;
+    }
+  }
+  return "";
+}
+
+function parseChecklistValues(rawVal) {
+  if (Array.isArray(rawVal)) {
+    return Array.from(new Set(rawVal.map((x) => cleanHeaderLabel(x)).filter(Boolean)));
+  }
+  const s = String(rawVal ?? "").trim();
+  if (!s) return [];
+  return Array.from(
+    new Set(
+      s
+        .split(/[;,|]+/)
+        .map((x) => cleanHeaderLabel(x))
+        .filter(Boolean)
+    )
+  );
+}
+
+function digitsOnly(val) {
+  return String(val ?? "").replace(/\D+/g, "").trim();
+}
+
+function formatRupiah(val) {
+  const num = Number(String(val ?? "").replace(/[^\d.-]+/g, ""));
+  if (Number.isNaN(num) || String(val ?? "").trim() === "") return String(val ?? "");
+  return new Intl.NumberFormat("id-ID", {
+    style: "currency",
+    currency: "IDR",
+    maximumFractionDigits: 0,
+  }).format(num);
+}
+
+function normalizeNameKey(val) {
+  return String(val ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function buildDedupKey(row, fallbackIdx = 0) {
+  const nik = digitsOnly(getCellValue(row, "NIK") || row?.nik);
+  if (nik.length >= 8) return `nik_${nik}`;
+
+  const kk = digitsOnly(getCellValue(row, "NO KK") || row?.noKK);
+  const nama = normalizeNameKey(
+    getCellValue(row, "NAMA") ||
+      getCellValue(row, "NAMA KEPALA KELUARGA") ||
+      getCellValue(row, "NAMA PENGURUS") ||
+      row?.nama ||
+      row?.kepalaKeluarga
+  );
+  const desa = normalizeNameKey(getCellValue(row, "DESA/KELURAHAN") || "");
+
+  if (kk && nama) return `kk_${kk}_${nama.replace(/\s+/g, "_")}`;
+  if (kk && desa) return `kk_${kk}_${desa.replace(/\s+/g, "_")}`;
+  if (kk) return `kk_${kk}`;
+  if (nama) return `nama_${nama.replace(/\s+/g, "_")}`;
+  return `row_${fallbackIdx}`;
+}
+
+function sanitizeFirebaseKey(key) {
+  return String(key || "item").replace(/[.#$/[\]]/g, "_");
+}
+
+function smartNormalizeRow(row = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(row || {})) {
+    if (k === "NO") continue;
+    if (SYSTEM_META_KEYS.has(k)) {
+      out[k] = v;
+      continue;
+    }
+    const label = canonicalHeader(k) || cleanHeaderLabel(k);
+    if (!label || label === "NO") continue;
+    const hasVal = v !== undefined && v !== null && String(v).trim() !== "";
+    if (hasVal || !(label in out)) {
+      out[label] = hasVal ? v : out[label] ?? "";
+    }
+  }
+  for (const target of Object.keys(HEADER_ALIASES)) {
+    const val = getCellValue(out, target);
+    if (val !== "" && (out[target] === undefined || String(out[target]).trim() === "")) {
+      out[target] = val;
+    }
+  }
+  const namaVal = String(getCellValue(out, "NAMA") || "").trim();
+  const kkNamaVal = String(getCellValue(out, "NAMA KEPALA KELUARGA") || "").trim();
+  if (namaVal && !kkNamaVal) out["NAMA KEPALA KELUARGA"] = namaVal;
+  if (kkNamaVal && !namaVal) out["NAMA"] = kkNamaVal;
+  return out;
+}
+
+function mergeTwoRows(existing, incoming) {
+  const base = smartNormalizeRow(existing || {});
+  const next = smartNormalizeRow(incoming || {});
+  const merged = { ...base };
+
+  for (const [k, v] of Object.entries(next)) {
+    if (SYSTEM_META_KEYS.has(k)) {
+      if (k !== "id") merged[k] = v;
+      continue;
+    }
+    const strV = String(v ?? "").trim();
+    if (strV !== "" && strV !== "-") {
+      merged[k] = v;
+    } else if (!(k in merged)) {
+      merged[k] = "";
+    }
+  }
+  merged.id = base.id || next.id;
+  return smartNormalizeRow(merged);
+}
+
+function deduplicateKpmRows(rows = []) {
+  const map = new Map();
+  const duplicateIds = [];
+
+  rows.forEach((raw, idx) => {
+    const norm = smartNormalizeRow(raw);
+    const dedupKey = sanitizeFirebaseKey(buildDedupKey(norm, idx));
+    const currentId = norm.id ? sanitizeFirebaseKey(norm.id) : dedupKey;
+
+    if (!map.has(dedupKey)) {
+      map.set(dedupKey, { ...norm, id: dedupKey });
+      if (currentId !== dedupKey && norm.id) {
+        duplicateIds.push(String(norm.id));
+      }
+    } else {
+      const prev = map.get(dedupKey);
+      map.set(dedupKey, { ...mergeTwoRows(prev, norm), id: dedupKey });
+      if (norm.id && String(norm.id) !== dedupKey) {
+        duplicateIds.push(String(norm.id));
+      }
+    }
+  });
+
+  return {
+    uniqueRows: Array.from(map.values()),
+    duplicateIds: Array.from(new Set(duplicateIds)),
+  };
+}
+
+function detectBestHeaderRowIndex(matrix = []) {
+  const knownTokens = new Set([
+    "no",
+    "nik",
+    "nokk",
+    "kk",
+    "nama",
+    "ttl",
+    "desa",
+    "kelurahan",
+    "desakelurahan",
+    "kecamatan",
+    "kabupaten",
+    "alamat",
+    "komponen",
+    "bank",
+    "rek",
+    "norek",
+    "hp",
+    "telp",
+    "kohor",
+    "status",
+    "istri",
+    "pengurus",
+    "desil",
+    "bantuan",
+    "rt",
+    "rw",
+  ]);
+
+  let bestIdx = 0;
+  let bestScore = -1;
+  const maxScan = Math.min(matrix.length, 15);
+
+  for (let i = 0; i < maxScan; i++) {
+    const row = matrix[i];
+    if (!Array.isArray(row)) continue;
+
+    let nonEmptyCount = 0;
+    let keywordHits = 0;
+
+    row.forEach((cell) => {
+      const cleaned = cleanHeaderLabel(cell);
+      if (!cleaned) return;
+      nonEmptyCount += 1;
+      const ck = compactKey(cleaned);
+      if (knownTokens.has(ck) || Array.from(knownTokens).some((tk) => ck.includes(tk))) {
+        keywordHits += 1;
+      }
+    });
+
+    const score = keywordHits * 10 + nonEmptyCount;
+    if (nonEmptyCount > 0 && score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+function matrixToObjects(matrix = []) {
+  if (!Array.isArray(matrix) || matrix.length === 0) return { headers: [], rows: [] };
+
+  const headerRowIdx = detectBestHeaderRowIndex(matrix);
+  const headerLine = matrix[headerRowIdx];
+  if (!Array.isArray(headerLine)) return { headers: [], rows: [] };
+
+  let maxCols = headerLine.length;
+  for (let r = headerRowIdx + 1; r < matrix.length; r++) {
+    if (Array.isArray(matrix[r]) && matrix[r].length > maxCols) {
+      maxCols = matrix[r].length;
+    }
+  }
+
+  const usedCounts = {};
+  const rawHeaders = [];
+  for (let i = 0; i < maxCols; i++) {
+    const cleaned = cleanHeaderLabel(headerLine[i]);
+    let baseHeader = cleaned ? canonicalHeader(cleaned) : `KOLOM_${i + 1}`;
+    if (usedCounts[baseHeader]) {
+      usedCounts[baseHeader] += 1;
+      baseHeader = `${baseHeader}_${usedCounts[baseHeader]}`;
+    } else {
+      usedCounts[baseHeader] = 1;
+    }
+    rawHeaders.push(baseHeader);
+  }
+
+  const headers = Array.from(new Set(rawHeaders.filter((h) => !HIDDEN_DISPLAY_HEADERS.has(h))));
+  const rows = [];
+
+  for (let r = headerRowIdx + 1; r < matrix.length; r++) {
+    const line = matrix[r];
+    if (!Array.isArray(line) || line.every((c) => cleanHeaderLabel(c) === "")) continue;
+    const obj = {};
+    rawHeaders.forEach((h, idx) => {
+      if (HIDDEN_DISPLAY_HEADERS.has(h)) return;
+      obj[h] = line[idx] ?? "";
+    });
+    rows.push(smartNormalizeRow(obj));
+  }
+  return { headers, rows };
+}
+
+async function readAllHeadersAndRowsFromFile(file) {
+  const buffer = await file.arrayBuffer();
+  const wb = XLSX.read(buffer, { type: "array", raw: false });
+
+  const allHeaders = new Set();
+  const allRows = [];
+
+  for (const sheetName of wb.SheetNames || []) {
+    const sheet = wb.Sheets[sheetName];
+    if (!sheet) continue;
+
+    const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
+    const { headers, rows } = matrixToObjects(matrix);
+    headers.forEach((h) => allHeaders.add(h));
+
+    const sheetDesa = cleanHeaderLabel(sheetName).toUpperCase();
+
+    rows.forEach((r) => {
+      const normalized = smartNormalizeRow(r);
+      const existingDesa = String(getCellValue(normalized, "DESA/KELURAHAN") || "").trim();
+      if (!existingDesa && sheetDesa) {
+        normalized["DESA/KELURAHAN"] = sheetDesa;
+      }
+
+      const rtVal = String(getCellValue(normalized, "RT") || "").trim();
+      const rwVal = String(getCellValue(normalized, "RW") || "").trim();
+      const rtrwVal = String(getCellValue(normalized, "RT RW") || "").trim();
+      if (!rtrwVal && (rtVal || rwVal)) {
+        normalized["RT RW"] = `${rtVal || "00"}/${rwVal || "00"}`;
+      }
+
+      allRows.push(normalized);
+    });
+  }
+
+  if (allRows.length > 0) {
+    allHeaders.add("DESA/KELURAHAN");
+  }
+
+  return {
+    headers: Array.from(allHeaders),
+    rows: allRows,
+  };
+}
+
+function parseDateSortable(raw) {
+  if (!raw) return 0;
+  const s = String(raw).trim();
+  const parsed = Date.parse(s);
+  if (!Number.isNaN(parsed)) return parsed;
+  const m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/);
+  if (m) {
+    const y = m[3].length === 2 ? `20${m[3]}` : m[3];
+    const t = Date.parse(`${y}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`);
+    if (!Number.isNaN(t)) return t;
+  }
+  return 0;
+}
+
+function toTitleCase(str) {
+  return String(str || "")
+    .toLowerCase()
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function escapeHtml(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function chunkArray(arr, size = 300) {
+  const chunks = [];
+  for (let i = 0; i < arr.length; i += size) chunks.push(arr.slice(i, i + size));
+  return chunks;
+}
+
+function getColumnWidth(col) {
+  const c = String(col || "").toUpperCase();
+  if (c === "NAMA" || c === "NAMA KEPALA KELUARGA" || c === "ALAMAT") return 210;
+  if (c === "NO KK" || c === "NIK" || c === "NIK PENGURUS PKH" || c === "NO REK") return 165;
+  if (c === "DESA/KELURAHAN" || c === "KECAMATAN" || c === "KABUPATEN") return 155;
+  if (c === "RT" || c === "RW" || c === "DESIL" || c === "RT RW") return 85;
+  return 140;
+}
+
+const CHECKBOX_COL_WIDTH = 44;
+const NO_COL_WIDTH = 56;
+
+export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, onNotify }) {
+  const [isCrudUnlocked, setIsCrudUnlocked] = useState(false);
+
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== "undefined" ? window.innerWidth : 1280,
+    height: typeof window !== "undefined" ? window.innerHeight : 800,
+  }));
+  const [mobileLockedPreview, setMobileLockedPreview] = useState(true);
+
+  useEffect(() => {
+    const onResize = () => {
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+    };
+  }, []);
+
+  const isMobilePortrait = viewport.width < 640;
+  const isMobileLandscape =
+    viewport.width >= 640 && viewport.width < 1024 && viewport.height < 520;
+  const isCompactViewport = viewport.width < 768;
+
+  const [search, setSearch] = useState("");
+  const [filterDesa, setFilterDesa] = useState("SEMUA");
+  const [filterKec, setFilterKec] = useState("SEMUA");
+  const [filterKab, setFilterKab] = useState("SEMUA");
+
+  const [sortBy, setSortBy] = useState("DEFAULT");
+  const [sortDir, setSortDir] = useState("asc");
+
+  const [selectedIds, setSelectedIds] = useState([]);
+
+  const [showColsPanel, setShowColsPanel] = useState(false);
+  const [newColName, setNewColName] = useState("");
+  const [renameTarget, setRenameTarget] = useState("");
+  const [renameValue, setRenameValue] = useState("");
+  const [dragCol, setDragCol] = useState(null);
+
+  const [customColumnOrder, setCustomColumnOrder] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("ebukbes_col_order") || "[]");
+      return Array.isArray(saved) ? saved.map(canonicalHeader).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [frozenColumns, setFrozenColumns] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("ebukbes_frozen_cols") || "[]");
+      return Array.isArray(saved) ? saved.map(canonicalHeader).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [hiddenHeaders, setHiddenHeaders] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("ebukbes_hidden_cols") || "[]");
+      return Array.isArray(saved) ? saved.map(canonicalHeader).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [deletedHeaders, setDeletedHeaders] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("ebukbes_deleted_cols") || "[]");
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [fieldConfigs, setFieldConfigs] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("ebukbes_field_configs") || "{}");
+      return saved && typeof saved === "object" ? saved : {};
+    } catch {
+      return {};
+    }
+  });
+  const [showFieldConfig, setShowFieldConfig] = useState(false);
+  const [configTargetCol, setConfigTargetCol] = useState("STATUS");
+  const [configType, setConfigType] = useState("text");
+  const [configOptionsText, setConfigOptionsText] = useState("");
+  const [configStrictSelect, setConfigStrictSelect] = useState(false);
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [formData, setFormData] = useState({});
+  const [customSelectFields, setCustomSelectFields] = useState({});
+
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkScope, setBulkScope] = useState("SELECTED");
+  const [bulkField, setBulkField] = useState("KECAMATAN");
+  const [bulkValue, setBulkValue] = useState("");
+  const [bulkMode, setBulkMode] = useState("SET");
+
+  const [formatModalOpen, setFormatModalOpen] = useState(false);
+  const [formatScope, setFormatScope] = useState("ALL");
+  const [textCaseMode, setTextCaseMode] = useState("UPPER");
+  const [trimSpaces, setTrimSpaces] = useState(true);
+  const [cleanDigitsId, setCleanDigitsId] = useState(true);
+  const [presetKab, setPresetKab] = useState("");
+  const [presetKec, setPresetKec] = useState("");
+  const [presetDesa, setPresetDesa] = useState("");
+  const [presetStatus, setPresetStatus] = useState("");
+
+  const [statusMsg, setStatusMsg] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
+  const [toasts, setToasts] = useState([]);
+  const [loadingDb, setLoadingDb] = useState(true);
+  const [importing, setImporting] = useState(false);
+  const [busySync, setBusySync] = useState(false);
+
+  const clearedByUserRef = useRef(false);
+  const toastTimerRef = useRef({});
+
+  const pushToast = (title, message, variant = "success") => {
+    const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, title, message, variant }]);
+    if (variant === "error") setErrorMsg(message);
+    else {
+      setErrorMsg("");
+      setStatusMsg(message);
+    }
+    onNotify?.(title, message);
+
+    toastTimerRef.current[id] = window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+      delete toastTimerRef.current[id];
+    }, 4500);
+  };
+
+  useEffect(() => {
+    return () => {
+      Object.values(toastTimerRef.current).forEach((timerId) => window.clearTimeout(timerId));
+    };
+  }, []);
+
+  const deletedHeadersSet = useMemo(
+    () => new Set(deletedHeaders.map((h) => canonicalHeader(h))),
+    [deletedHeaders]
+  );
+  const hiddenHeadersSet = useMemo(
+    () => new Set(hiddenHeaders.map((h) => canonicalHeader(h))),
+    [hiddenHeaders]
+  );
+
+  const requireCrudAccess = (actionLabel = "melakukan perubahan") => {
+    if (isCrudUnlocked) return true;
+    pushToast(
+      "Mode Admin Terkunci",
+      `Klik ikon gembok lalu masukkan kode 123456 untuk ${actionLabel}.`,
+      "error"
+    );
+    return false;
+  };
+
+  const handleToggleLock = () => {
+    setErrorMsg("");
+    if (isCrudUnlocked) {
+      setIsCrudUnlocked(false);
+      setShowFieldConfig(false);
+      pushToast("Mode Admin", "Mode Admin dikunci kembali.", "info");
+      return;
+    }
+    const input = window.prompt("Masukkan kode akses Admin (6 digit):");
+    if (input === null) return;
+    if (String(input).trim() === CRUD_UNLOCK_CODE) {
+      setIsCrudUnlocked(true);
+      pushToast("Akses Admin Terbuka", "Aksi admin (header, field, tambah, hapus, import) aktif.", "success");
+    } else {
+      pushToast("Akses Ditolak", "Kode gembok salah.", "error");
+    }
+  };
+
+  useEffect(() => {
+    setLoadingDb(true);
+    setErrorMsg("");
+
+    const kpmRef = ref(db, "kpm");
+    const schemaRef = ref(db, "schema/kpmColumns");
+
+    const unsubKpm = onValue(
+      kpmRef,
+      (snapshot) => {
+        const val = snapshot.val();
+        const rawList =
+          val && typeof val === "object"
+            ? Object.entries(val).map(([id, item]) => {
+                const decodedItem =
+                  item && typeof item === "object" ? flattenAndDecodeFirebaseRow(item) : {};
+                return { id, ...decodedItem };
+              })
+            : [];
+
+        if (rawList.length === 0 && clearedByUserRef.current) {
+          clearedByUserRef.current = false;
+          localStorage.setItem("ebukbes_kpm", JSON.stringify([]));
+          onLocalSync?.({ kpmList: [] });
+          setLoadingDb(false);
+          return;
+        }
+
+        const { uniqueRows } = deduplicateKpmRows(rawList);
+        localStorage.setItem("ebukbes_kpm", JSON.stringify(uniqueRows));
+        onLocalSync?.({ kpmList: uniqueRows });
+        setLoadingDb(false);
+      },
+      (err) => {
+        setLoadingDb(false);
+        pushToast("Gagal Baca Database", `Gagal membaca database (kpm): ${err.message}`, "error");
+      }
+    );
+
+    const unsubSchema = onValue(
+      schemaRef,
+      (snapshot) => {
+        const val = snapshot.val();
+        if (Array.isArray(val)) {
+          const mappedCols = Array.from(
+            new Set(
+              val
+                .map((c) => canonicalHeader(decodeFbKey(c)))
+                .filter((c) => c && !HIDDEN_DISPLAY_HEADERS.has(c))
+            )
+          );
+          localStorage.setItem("ebukbes_cols", JSON.stringify(mappedCols));
+          onLocalSync?.({ extraColumns: mappedCols });
+        }
+      },
+      (err) => {
+        pushToast("Gagal Baca Schema", `Gagal membaca schema kolom: ${err.message}`, "error");
+      }
+    );
+
+    return () => {
+      unsubKpm();
+      unsubSchema();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const normalizedKpmList = useMemo(
+    () => deduplicateKpmRows(Array.isArray(kpmList) ? kpmList : []).uniqueRows,
+    [kpmList]
+  );
+
+  const columns = useMemo(() => {
+    const allFound = new Set(
+      (BASE_KPM_COLUMNS || [])
+        .map(canonicalHeader)
+        .filter((c) => c && !HIDDEN_DISPLAY_HEADERS.has(c) && !deletedHeadersSet.has(c))
+    );
+    (extraColumns || []).forEach((c) => {
+      const h = canonicalHeader(c);
+      if (h && !HIDDEN_DISPLAY_HEADERS.has(h) && !deletedHeadersSet.has(h)) allFound.add(h);
+    });
+    normalizedKpmList.forEach((row) => {
+      Object.keys(row || {}).forEach((k) => {
+        if (SYSTEM_META_KEYS.has(k)) return;
+        const h = canonicalHeader(k);
+        if (h && !HIDDEN_DISPLAY_HEADERS.has(h) && !deletedHeadersSet.has(h)) allFound.add(h);
+      });
+    });
+
+    const ordered = [];
+    customColumnOrder.forEach((h) => {
+      if (allFound.has(h)) {
+        ordered.push(h);
+        allFound.delete(h);
+      }
+    });
+    PREFERRED_ORDER.forEach((h) => {
+      if (allFound.has(h)) {
+        ordered.push(h);
+        allFound.delete(h);
+      }
+    });
+    const remaining = Array.from(allFound).sort((a, b) => a.localeCompare(b, "id"));
+    return [...ordered, ...remaining];
+  }, [extraColumns, normalizedKpmList, deletedHeadersSet, customColumnOrder]);
+
+  const frozenSet = useMemo(() => new Set(frozenColumns), [frozenColumns]);
+
+  const getResponsiveColWidth = (col) => {
+    const base = getColumnWidth(col);
+    if (isMobilePortrait) return Math.min(base, 132);
+    if (isMobileLandscape) return Math.min(base, 155);
+    return base;
+  };
+
+  const effectiveFrozenSet = useMemo(() => {
+    if (!isCompactViewport) return frozenSet;
+    return new Set();
+  }, [isCompactViewport, frozenSet]);
+
+  const effectiveDisplayColumns = useMemo(() => {
+    const visible = columns.filter((c) => !hiddenHeadersSet.has(c));
+    const frozen = visible.filter((c) => effectiveFrozenSet.has(c));
+    const normal = visible.filter((c) => !effectiveFrozenSet.has(c));
+    return [...frozen, ...normal];
+  }, [columns, hiddenHeadersSet, effectiveFrozenSet]);
+
+  const effectiveFrozenLeftMap = useMemo(() => {
+    const map = {};
+    let currentLeft = CHECKBOX_COL_WIDTH + NO_COL_WIDTH;
+    effectiveDisplayColumns.forEach((col) => {
+      if (effectiveFrozenSet.has(col)) {
+        map[col] = currentLeft;
+        currentLeft += getResponsiveColWidth(col);
+      }
+    });
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveDisplayColumns, effectiveFrozenSet, viewport.width, viewport.height]);
+
+  const kabOptions = useMemo(() => {
+    const s = new Set(
+      normalizedKpmList.map((r) => String(getCellValue(r, "KABUPATEN") || "").trim()).filter(Boolean)
+    );
+    return ["SEMUA", ...Array.from(s).sort((a, b) => a.localeCompare(b, "id"))];
+  }, [normalizedKpmList]);
+
+  const kecOptions = useMemo(() => {
+    const s = new Set(
+      normalizedKpmList.map((r) => String(getCellValue(r, "KECAMATAN") || "").trim()).filter(Boolean)
+    );
+    return ["SEMUA", ...Array.from(s).sort((a, b) => a.localeCompare(b, "id"))];
+  }, [normalizedKpmList]);
+
+  const desaOptions = useMemo(() => {
+    const s = new Set(
+      normalizedKpmList
+        .map((r) => String(getCellValue(r, "DESA/KELURAHAN") || "").trim())
+        .filter(Boolean)
+    );
+    return ["SEMUA", ...Array.from(s).sort((a, b) => a.localeCompare(b, "id"))];
+  }, [normalizedKpmList]);
+
+  const openFieldConfigFor = (col) => {
+    if (!requireCrudAccess("mengatur field")) return;
+    const target = canonicalHeader(col);
+    const existing = fieldConfigs[target] || {};
+    const defaultOpts = DROPDOWN_PRESETS[target] || [];
+    const mergedOpts = Array.isArray(existing.options) ? existing.options : defaultOpts;
+
+    setConfigTargetCol(target);
+    setConfigType(existing.type || (defaultOpts.length > 0 ? "select" : "text"));
+    setConfigOptionsText(mergedOpts.join(", "));
+    setConfigStrictSelect(Boolean(existing.strictSelect));
+    setShowFieldConfig(true);
+  };
+
+  const handleSaveFieldConfig = (e) => {
+    e.preventDefault();
+    if (!requireCrudAccess("menyimpan konfigurasi field")) return;
+
+    const target = canonicalHeader(configTargetCol);
+    if (!target) return;
+
+    const parsedOptions = Array.from(
+      new Set(
+        configOptionsText
+          .split(",")
+          .map((s) => cleanHeaderLabel(s))
+          .filter(Boolean)
+      )
+    );
+
+    const nextConfigs = {
+      ...fieldConfigs,
+      [target]: {
+        type: configType,
+        options: parsedOptions,
+        strictSelect:
+          configType === "select" || configType === "checkbox" ? configStrictSelect : false,
+      },
+    };
+
+    setFieldConfigs(nextConfigs);
+    localStorage.setItem("ebukbes_field_configs", JSON.stringify(nextConfigs));
+    setCustomSelectFields((prev) => ({ ...prev, [target]: false }));
+    pushToast(
+      "Aturan Field Tersimpan",
+      `Tipe field "${target}" diset ke ${configType.toUpperCase()}.`,
+      "success"
+    );
+  };
+
+  const toggleFreezeColumn = (col) => {
+    const target = canonicalHeader(col);
+    if (!target) return;
+    setFrozenColumns((prev) => {
+      const exists = prev.includes(target);
+      const next = exists ? prev.filter((c) => c !== target) : [...prev, target];
+      localStorage.setItem("ebukbes_frozen_cols", JSON.stringify(next));
+      pushToast(
+        exists ? "Freeze Dilepas" : "Kolom Di-Freeze",
+        exists ? `Freeze "${target}" dilepas.` : `Kolom "${target}" dibekukan.`,
+        "info"
+      );
+      return next;
+    });
+  };
+
+  const toggleHideColumn = (col) => {
+    const target = canonicalHeader(col);
+    if (!target) return;
+    setHiddenHeaders((prev) => {
+      const exists = prev.includes(target);
+      const next = exists ? prev.filter((c) => c !== target) : [...prev, target];
+      localStorage.setItem("ebukbes_hidden_cols", JSON.stringify(next));
+      pushToast(
+        exists ? "Header Ditampilkan" : "Header Disembunyikan",
+        exists ? `Header "${target}" dimunculkan.` : `Header "${target}" disembunyikan.`,
+        "info"
+      );
+      return next;
+    });
+  };
+
+  const moveColumnOrder = (col, delta) => {
+    const idx = columns.indexOf(col);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= columns.length) return;
+    const next = [...columns];
+    const [picked] = next.splice(idx, 1);
+    next.splice(targetIdx, 0, picked);
+    setCustomColumnOrder(next);
+    localStorage.setItem("ebukbes_col_order", JSON.stringify(next));
+    pushToast("Urutan Diperbarui", `Header "${col}" digeser ke posisi ${targetIdx + 1}.`, "info");
+  };
+
+  const handleDropColumn = (targetCol) => {
+    if (!dragCol || dragCol === targetCol) {
+      setDragCol(null);
+      return;
+    }
+    const fromIdx = columns.indexOf(dragCol);
+    const toIdx = columns.indexOf(targetCol);
+    if (fromIdx < 0 || toIdx < 0) {
+      setDragCol(null);
+      return;
+    }
+    const next = [...columns];
+    const [picked] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, picked);
+    setCustomColumnOrder(next);
+    localStorage.setItem("ebukbes_col_order", JSON.stringify(next));
+    pushToast("Urutan Diperbarui", `Header "${dragCol}" dipindahkan ke "${targetCol}".`, "info");
+    setDragCol(null);
+  };
+
+  const resetColumnOrder = () => {
+    setCustomColumnOrder([]);
+    localStorage.removeItem("ebukbes_col_order");
+    pushToast("Urutan Direset", "Urutan header dikembalikan ke default.", "info");
+  };
+
+  useEffect(() => {
+    if (columns.length > 0 && !columns.includes(bulkField)) {
+      setBulkField(columns.includes("KECAMATAN") ? "KECAMATAN" : columns[0]);
+    }
+    if (!renameTarget && columns.length > 0) {
+      const defaultTarget = columns.includes("NAMA") ? "NAMA" : columns[0];
+      setRenameTarget(defaultTarget);
+      setRenameValue(defaultTarget);
+    }
+  }, [columns, bulkField, renameTarget]);
+
+  const getRowNameForSort = (row) =>
+    String(
+      getCellValue(row, "NAMA") ||
+        getCellValue(row, "NAMA KEPALA KELUARGA") ||
+        getCellValue(row, "NAMA PENGURUS") ||
+        ""
+    ).trim();
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const base = normalizedKpmList.filter((row) => {
+      const kabVal = String(getCellValue(row, "KABUPATEN") || "").trim();
+      const kecVal = String(getCellValue(row, "KECAMATAN") || "").trim();
+      const desaVal = String(getCellValue(row, "DESA/KELURAHAN") || "").trim();
+      const okKab = filterKab === "SEMUA" || kabVal === filterKab;
+      const okKec = filterKec === "SEMUA" || kecVal === filterKec;
+      const okDesa = filterDesa === "SEMUA" || desaVal === filterDesa;
+
+      const haystack = columns
+        .map((c) => String(getCellValue(row, c) || "").toLowerCase())
+        .join(" ");
+
+      const okSearch = !q || haystack.includes(q);
+      return okKab && okKec && okDesa && okSearch;
+    });
+
+    if (sortBy === "DEFAULT") return base;
+
+    const dir = sortDir === "desc" ? -1 : 1;
+    return [...base].sort((a, b) => {
+      if (sortBy === "DATE") {
+        const da = parseDateSortable(getCellValue(a, "UPDATE_WITA") || a.updatedAt);
+        const dbVal = parseDateSortable(getCellValue(b, "UPDATE_WITA") || b.updatedAt);
+        return (da - dbVal) * dir;
+      }
+      if (sortBy === "KECAMATAN") {
+        const ka = String(getCellValue(a, "KECAMATAN") || "").trim();
+        const kb = String(getCellValue(b, "KECAMATAN") || "").trim();
+        const kecCmp = ka.localeCompare(kb, "id", { sensitivity: "base" }) * dir;
+        if (kecCmp !== 0) return kecCmp;
+        return getRowNameForSort(a).localeCompare(getRowNameForSort(b), "id", {
+          sensitivity: "base",
+        });
+      }
+      const va = String(getCellValue(a, sortBy) || "").trim();
+      const vb = String(getCellValue(b, sortBy) || "").trim();
+      const na = Number(va.replace(/\s+/g, ""));
+      const nb = Number(vb.replace(/\s+/g, ""));
+      if (va !== "" && vb !== "" && !Number.isNaN(na) && !Number.isNaN(nb)) {
+        return (na - nb) * dir;
+      }
+      return va.localeCompare(vb, "id", { sensitivity: "base" }) * dir;
+    });
+  }, [normalizedKpmList, search, filterKab, filterKec, filterDesa, columns, sortBy, sortDir]);
+
+  const handleHeaderSort = (col) => {
+    if (sortBy === col) {
+      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(col);
+      setSortDir("asc");
+    }
+  };
+
+  useEffect(() => {
+    const existing = new Set(normalizedKpmList.map((r) => String(r.id)));
+    setSelectedIds((prev) => prev.filter((id) => existing.has(String(id))));
+  }, [normalizedKpmList]);
+
+  const selectedSet = useMemo(() => new Set(selectedIds.map(String)), [selectedIds]);
+  const allFilteredSelected =
+    filtered.length > 0 && filtered.every((r) => selectedSet.has(String(r.id)));
+
+  const toggleSelectRow = (id) => {
+    const key = String(id);
+    setSelectedIds((prev) =>
+      prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]
+    );
+  };
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      const removeSet = new Set(filtered.map((r) => String(r.id)));
+      setSelectedIds((prev) => prev.filter((id) => !removeSet.has(String(id))));
+    } else {
+      const merged = new Set([...selectedIds, ...filtered.map((r) => String(r.id))]);
+      setSelectedIds(Array.from(merged));
+    }
+  };
+
+  const syncRowsToFirebase = async (rows, extraCols, deleteIds = [], extraPatch = {}) => {
+    setBusySync(true);
+    try {
+      if (Array.isArray(extraCols)) {
+        await set(ref(db, "schema/kpmColumns"), extraCols);
+      }
+      if (Array.isArray(deleteIds) && deleteIds.length > 0) {
+        for (const batch of chunkArray(deleteIds, 300)) {
+          const delPatch = {};
+          batch.forEach((id) => {
+            delPatch[`kpm/${id}`] = null;
+          });
+          await update(ref(db), delPatch);
+        }
+      }
+      if (extraPatch && Object.keys(extraPatch).length > 0) {
+        const entries = Object.entries(extraPatch);
+        for (const batch of chunkArray(entries, 300)) {
+          await update(ref(db), Object.fromEntries(batch));
+        }
+      }
+      if (Array.isArray(rows) && rows.length > 0) {
+        for (const batch of chunkArray(rows, 300)) {
+          const patch = {};
+          batch.forEach((r) => {
+            patch[`kpm/${r.id}`] = prepareRowForFirebase(r);
+          });
+          await update(ref(db), patch);
+        }
+      }
+    } finally {
+      setBusySync(false);
+    }
+  };
+
+  const openCreate = () => {
+    if (!requireCrudAccess("menambah data KPM")) return;
+    setEditingId(null);
+    const empty = {};
+    columns.forEach((c) => (empty[c] = ""));
+    setFormData(empty);
+    setCustomSelectFields({});
+    setShowFieldConfig(false);
+    setModalOpen(true);
+  };
+
+  const openEdit = (row) => {
+    setEditingId(row.id);
+    const copy = {};
+    columns.forEach((c) => (copy[c] = getCellValue(row, c) ?? ""));
+    setFormData(copy);
+    setCustomSelectFields({});
+    setShowFieldConfig(false);
+    setModalOpen(true);
+  };
+
+  const saveRecord = async (e) => {
+    e.preventDefault();
+    if (!editingId && !requireCrudAccess("menambah data KPM")) return;
+
+    const candidate = smartNormalizeRow({
+      ...formData,
+      id: editingId || "",
+      updatedAt: getWitaNow(),
+    });
+    const dedupKey = sanitizeFirebaseKey(buildDedupKey(candidate, Date.now()));
+    const record = { ...candidate, id: dedupKey };
+
+    const deleteIds = editingId && editingId !== dedupKey ? [editingId] : [];
+    const withoutOld = normalizedKpmList.filter((k) => k.id !== editingId && k.id !== dedupKey);
+    const nextList = [...withoutOld, record];
+
+    localStorage.setItem("ebukbes_kpm", JSON.stringify(nextList));
+    onLocalSync?.({ kpmList: nextList });
+
+    try {
+      await syncRowsToFirebase([record], null, deleteIds);
+      pushToast(
+        editingId ? "Update Sukses" : "Simpan Sukses",
+        `Data "${getRowNameForSort(record) || dedupKey}" ${editingId ? "diperbarui" : "tersimpan"}.`,
+        "success"
+      );
+    } catch (err) {
+      pushToast("Sync Tertunda", `Tersimpan lokal, tapi gagal sync Firebase: ${err.message}`, "error");
+    }
+    setModalOpen(false);
+  };
+
+  const deleteRecord = async (id) => {
+    if (!requireCrudAccess("menghapus data KPM")) return;
+    if (!window.confirm("Hapus baris KPM ini?")) return;
+    const nextList = normalizedKpmList.filter((k) => k.id !== id);
+    localStorage.setItem("ebukbes_kpm", JSON.stringify(nextList));
+    onLocalSync?.({ kpmList: nextList });
+    setSelectedIds((prev) => prev.filter((x) => x !== String(id)));
+    try {
+      await remove(ref(db, `kpm/${id}`));
+      pushToast("Hapus Sukses", "Data KPM berhasil dihapus.", "success");
+    } catch (err) {
+      pushToast("Sync Gagal", `Terhapus lokal, tapi gagal hapus di Firebase: ${err.message}`, "error");
+    }
+  };
+
+  const handleDeleteSelected = async () => {
+    if (!requireCrudAccess("menghapus data terpilih")) return;
+    if (selectedIds.length === 0) return;
+    if (!window.confirm(`Hapus ${selectedIds.length} data KPM yang diceklis?`)) return;
+    const targetSet = new Set(selectedIds.map(String));
+    const nextList = normalizedKpmList.filter((k) => !targetSet.has(String(k.id)));
+    localStorage.setItem("ebukbes_kpm", JSON.stringify(nextList));
+    onLocalSync?.({ kpmList: nextList });
+
+    try {
+      await syncRowsToFirebase([], null, Array.from(targetSet));
+      setSelectedIds([]);
+      pushToast("Hapus Massal Sukses", `${targetSet.size} baris KPM dihapus.`, "success");
+    } catch (err) {
+      pushToast("Sync Gagal", `Terhapus lokal, tapi gagal sync Firebase: ${err.message}`, "error");
+    }
+  };
+
+  const handleDeleteAll = async () => {
+    if (!requireCrudAccess("menghapus semua data")) return;
+    if (normalizedKpmList.length === 0) return;
+    const total = normalizedKpmList.length;
+    if (!window.confirm(`PERINGATAN: Hapus SEMUA (${total}) data KPM di lokal & Firebase?`)) return;
+    const typed = window.prompt('Ketik "HAPUS SEMUA" untuk mengonfirmasi:');
+    if (typed !== "HAPUS SEMUA") return;
+
+    clearedByUserRef.current = true;
+    localStorage.setItem("ebukbes_kpm", JSON.stringify([]));
+    onLocalSync?.({ kpmList: [] });
+    setSelectedIds([]);
+
+    try {
+      setBusySync(true);
+      await remove(ref(db, "kpm"));
+      pushToast("Database Dikosongkan", `${total} baris KPM berhasil dihapus.`, "success");
+    } catch (err) {
+      clearedByUserRef.current = false;
+      pushToast("Sync Gagal", `Dikosongkan lokal, tapi gagal hapus di Firebase: ${err.message}`, "error");
+    } finally {
+      setBusySync(false);
+    }
+  };
+
+  const handleDeduplicateNow = async () => {
+    if (!requireCrudAccess("menjalankan cek anti-ganda")) return;
+    const { uniqueRows, duplicateIds } = deduplicateKpmRows(normalizedKpmList);
+    const noPatch = {};
+    uniqueRows.forEach((r) => {
+      noPatch[`kpm/${r.id}/${encodeFbKey("NO")}`] = null;
+    });
+    localStorage.setItem("ebukbes_kpm", JSON.stringify(uniqueRows));
+    onLocalSync?.({ kpmList: uniqueRows });
+    try {
+      await syncRowsToFirebase(uniqueRows, null, duplicateIds, noPatch);
+      pushToast(
+        "Anti-Ganda Selesai",
+        `${uniqueRows.length} data unik, ${duplicateIds.length} duplikat dibersihkan.`,
+        "success"
+      );
+    } catch (err) {
+      pushToast("Sync Gagal", `Gagal sync deduplikasi: ${err.message}`, "error");
+    }
+  };
+
+  const addColumnToSystem = async (e) => {
+    e.preventDefault();
+    if (!requireCrudAccess("menambah header")) return;
+    const key = canonicalHeader(newColName);
+    if (!key || HIDDEN_DISPLAY_HEADERS.has(key)) return;
+
+    const nextDeleted = deletedHeaders.filter((h) => canonicalHeader(h) !== key);
+    setDeletedHeaders(nextDeleted);
+    localStorage.setItem("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
+
+    const nextExtra = Array.from(
+      new Set([...columns.filter((c) => !BASE_KPM_COLUMNS.includes(c)), key])
+    );
+    localStorage.setItem("ebukbes_cols", JSON.stringify(nextExtra));
+    onLocalSync?.({ extraColumns: nextExtra });
+    try {
+      await set(ref(db, "schema/kpmColumns"), nextExtra);
+      pushToast("Header Ditambahkan", `Kolom "${key}" aktif & tersimpan.`, "success");
+    } catch (err) {
+      pushToast("Sync Tertunda", `Kolom aktif lokal, tapi gagal sync Firebase: ${err.message}`, "error");
+    }
+    setNewColName("");
+  };
+
+  const handleRenameColumn = async (e) => {
+    e.preventDefault();
+    if (!requireCrudAccess("mengedit header")) return;
+    const oldKey = canonicalHeader(renameTarget);
+    const newKey = canonicalHeader(renameValue);
+    if (!oldKey || !newKey || oldKey === newKey || HIDDEN_DISPLAY_HEADERS.has(newKey)) return;
+
+    const deleteFieldPatch = {};
+    const nextList = normalizedKpmList.map((row) => {
+      const copy = { ...row };
+      const val = getCellValue(copy, oldKey);
+      if (val !== "" && (copy[newKey] === undefined || String(copy[newKey]).trim() === "")) {
+        copy[newKey] = val;
+      }
+      delete copy[oldKey];
+      deleteFieldPatch[`kpm/${copy.id}/${encodeFbKey(oldKey)}`] = null;
+      return copy;
+    });
+
+    const nextDeleted = Array.from(
+      new Set([...deletedHeaders.filter((h) => canonicalHeader(h) !== newKey), oldKey])
+    );
+    setDeletedHeaders(nextDeleted);
+    localStorage.setItem("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
+
+    const nextOrder = customColumnOrder.map((c) => (c === oldKey ? newKey : c));
+    setCustomColumnOrder(nextOrder);
+    localStorage.setItem("ebukbes_col_order", JSON.stringify(nextOrder));
+
+    const nextFrozen = frozenColumns.map((c) => (c === oldKey ? newKey : c));
+    setFrozenColumns(nextFrozen);
+    localStorage.setItem("ebukbes_frozen_cols", JSON.stringify(nextFrozen));
+
+    const nextHidden = hiddenHeaders.map((c) => (c === oldKey ? newKey : c));
+    setHiddenHeaders(nextHidden);
+    localStorage.setItem("ebukbes_hidden_cols", JSON.stringify(nextHidden));
+
+    if (fieldConfigs[oldKey]) {
+      const nextCfg = { ...fieldConfigs, [newKey]: fieldConfigs[oldKey] };
+      delete nextCfg[oldKey];
+      setFieldConfigs(nextCfg);
+      localStorage.setItem("ebukbes_field_configs", JSON.stringify(nextCfg));
+    }
+
+    const nextExtra = Array.from(
+      new Set(
+        columns
+          .filter((c) => !BASE_KPM_COLUMNS.includes(c) && c !== oldKey)
+          .concat(BASE_KPM_COLUMNS.includes(oldKey) ? [] : [newKey])
+          .concat(newKey)
+      )
+    );
+
+    localStorage.setItem("ebukbes_kpm", JSON.stringify(nextList));
+    localStorage.setItem("ebukbes_cols", JSON.stringify(nextExtra));
+    onLocalSync?.({ kpmList: nextList, extraColumns: nextExtra });
+
+    try {
+      await syncRowsToFirebase(nextList, nextExtra, [], deleteFieldPatch);
+      setRenameTarget(newKey);
+      setRenameValue(newKey);
+      if (sortBy === oldKey) setSortBy(newKey);
+      pushToast("Header Diperbarui", `${oldKey} → ${newKey} tersimpan.`, "success");
+    } catch (err) {
+      pushToast("Sync Tertunda", `Header diubah lokal, tapi gagal sync Firebase: ${err.message}`, "error");
+    }
+  };
+
+  const handleDeleteHeader = async (colKey) => {
+    if (!requireCrudAccess("menghapus header")) return;
+    const target = canonicalHeader(colKey);
+    if (!target) return;
+    if (!window.confirm(`Hapus header "${target}" dari tabel & seluruh data KPM?`)) return;
+
+    const nextDeleted = Array.from(new Set([...deletedHeaders, target]));
+    setDeletedHeaders(nextDeleted);
+    localStorage.setItem("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
+
+    const nextOrder = customColumnOrder.filter((c) => c !== target);
+    setCustomColumnOrder(nextOrder);
+    localStorage.setItem("ebukbes_col_order", JSON.stringify(nextOrder));
+
+    const nextFrozen = frozenColumns.filter((c) => c !== target);
+    setFrozenColumns(nextFrozen);
+    localStorage.setItem("ebukbes_frozen_cols", JSON.stringify(nextFrozen));
+
+    const nextHidden = hiddenHeaders.filter((c) => c !== target);
+    setHiddenHeaders(nextHidden);
+    localStorage.setItem("ebukbes_hidden_cols", JSON.stringify(nextHidden));
+
+    if (fieldConfigs[target]) {
+      const nextCfg = { ...fieldConfigs };
+      delete nextCfg[target];
+      setFieldConfigs(nextCfg);
+      localStorage.setItem("ebukbes_field_configs", JSON.stringify(nextCfg));
+    }
+
+    const deleteFieldPatch = {};
+    const nextList = normalizedKpmList.map((row) => {
+      const copy = { ...row };
+      delete copy[target];
+      deleteFieldPatch[`kpm/${copy.id}/${encodeFbKey(target)}`] = null;
+      return copy;
+    });
+
+    const nextExtra = columns.filter((c) => !BASE_KPM_COLUMNS.includes(c) && c !== target);
+    localStorage.setItem("ebukbes_kpm", JSON.stringify(nextList));
+    localStorage.setItem("ebukbes_cols", JSON.stringify(nextExtra));
+    onLocalSync?.({ kpmList: nextList, extraColumns: nextExtra });
+
+    if (sortBy === target) {
+      setSortBy("DEFAULT");
+      setSortDir("asc");
+    }
+
+    try {
+      await syncRowsToFirebase([], nextExtra, [], deleteFieldPatch);
+      pushToast("Header Dihapus", `Header "${target}" dihapus dari skema & database.`, "success");
+    } catch (err) {
+      pushToast("Sync Gagal", `Gagal sync hapus header: ${err.message}`, "error");
+    }
+  };
+
+  const resolveScopeRows = (scope) => {
+    if (scope === "SELECTED") return normalizedKpmList.filter((r) => selectedSet.has(String(r.id)));
+    if (scope === "FILTERED") return filtered;
+    return normalizedKpmList;
+  };
+
+  const applyBulkEdit = async (e) => {
+    e.preventDefault();
+    if (!requireCrudAccess("edit massal")) return;
+    const targetRows = resolveScopeRows(bulkScope);
+    if (targetRows.length === 0) {
+      pushToast("Cakupan Kosong", "Tidak ada baris pada cakupan edit massal yang dipilih.", "error");
+      return;
+    }
+
+    const targetIds = new Set(targetRows.map((r) => String(r.id)));
+    const updatedRows = normalizedKpmList.map((row) => {
+      if (!targetIds.has(String(row.id))) return row;
+      const prevVal = String(getCellValue(row, bulkField) ?? "");
+      let nextVal = prevVal;
+      if (bulkMode === "SET") nextVal = bulkValue;
+      else if (bulkMode === "PREFIX") nextVal = `${bulkValue}${prevVal}`;
+      else if (bulkMode === "SUFFIX") nextVal = `${prevVal}${bulkValue}`;
+      else if (bulkMode === "CLEAR") nextVal = "";
+      return smartNormalizeRow({ ...row, [bulkField]: nextVal, updatedAt: getWitaNow() });
+    });
+
+    const { uniqueRows, duplicateIds } = deduplicateKpmRows(updatedRows);
+    localStorage.setItem("ebukbes_kpm", JSON.stringify(uniqueRows));
+    onLocalSync?.({ kpmList: uniqueRows });
+
+    try {
+      await syncRowsToFirebase(uniqueRows, null, duplicateIds);
+      pushToast("Edit Massal Sukses", `${targetIds.size} baris "${bulkField}" diperbarui.`, "success");
+      setBulkModalOpen(false);
+    } catch (err) {
+      pushToast("Sync Tertunda", `Perubahan tersimpan lokal, tapi gagal sync Firebase: ${err.message}`, "error");
+    }
+  };
+
+  const applyMassFormat = async (e) => {
+    e.preventDefault();
+    if (!requireCrudAccess("format massal")) return;
+    const targetRows = resolveScopeRows(formatScope);
+    if (targetRows.length === 0) {
+      pushToast("Cakupan Kosong", "Tidak ada baris yang diformat.", "error");
+      return;
+    }
+
+    const targetIds = new Set(targetRows.map((r) => String(r.id)));
+    const allSystemHeaders = Array.from(
+      new Set([
+        ...PREFERRED_ORDER,
+        ...columns,
+        ...(extraColumns || []).map(canonicalHeader).filter(Boolean),
+      ])
+    ).filter((h) => !HIDDEN_DISPLAY_HEADERS.has(h));
+
+    const updatedRows = normalizedKpmList.map((row) => {
+      if (!targetIds.has(String(row.id))) return row;
+      const next = smartNormalizeRow({ ...row });
+
+      for (const col of allSystemHeaders) {
+        const raw = getCellValue(next, col);
+        if (raw === undefined || raw === null || raw === "") continue;
+        let val = String(raw);
+        if (trimSpaces) val = val.replace(/\s+/g, " ").trim();
+
+        if (col === "NIK" || col === "NO KK" || col === "NO REK" || col === "NIK PENGURUS PKH") {
+          if (cleanDigitsId) val = val.replace(/\D+/g, "");
+        } else if (col === "UPDATE_WITA") {
+          // pertahankan timestamp
+        } else if (textCaseMode === "UPPER") val = val.toUpperCase();
+        else if (textCaseMode === "TITLE") val = toTitleCase(val);
+        else if (textCaseMode === "LOWER") val = val.toLowerCase();
+        next[col] = val;
+      }
+
+      if (presetKab.trim()) {
+        next["KABUPATEN"] =
+          textCaseMode === "TITLE" ? toTitleCase(presetKab.trim()) : presetKab.trim().toUpperCase();
+      }
+      if (presetKec.trim()) {
+        next["KECAMATAN"] =
+          textCaseMode === "TITLE" ? toTitleCase(presetKec.trim()) : presetKec.trim().toUpperCase();
+      }
+      if (presetDesa.trim()) {
+        next["DESA/KELURAHAN"] =
+          textCaseMode === "TITLE"
+            ? toTitleCase(presetDesa.trim())
+            : presetDesa.trim().toUpperCase();
+      }
+      if (presetStatus.trim()) next["STATUS"] = presetStatus.trim();
+
+      next.updatedAt = getWitaNow();
+      return smartNormalizeRow(next);
+    });
+
+    const { uniqueRows, duplicateIds } = deduplicateKpmRows(updatedRows);
+    const nextExtra = Array.from(
+      new Set([
+        ...allSystemHeaders.filter((c) => !BASE_KPM_COLUMNS.includes(c)),
+        ...(presetKab.trim() ? ["KABUPATEN"] : []),
+      ])
+    );
+
+    localStorage.setItem("ebukbes_kpm", JSON.stringify(uniqueRows));
+    localStorage.setItem("ebukbes_cols", JSON.stringify(nextExtra));
+    onLocalSync?.({ kpmList: uniqueRows, extraColumns: nextExtra });
+
+    try {
+      await syncRowsToFirebase(uniqueRows, nextExtra, duplicateIds);
+      pushToast(
+        "Format Massal Sukses",
+        `${uniqueRows.length} baris tersinkron (${duplicateIds.length} duplikat dibersihkan).`,
+        "success"
+      );
+      setFormatModalOpen(false);
+    } catch (err) {
+      pushToast("Sync Tertunda", `Format tersimpan lokal, tapi gagal sync Firebase: ${err.message}`, "error");
+    }
+  };
+
+  const handleExcelUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!requireCrudAccess("mengupload file Excel")) {
+      e.target.value = "";
+      return;
+    }
+    setImporting(true);
+    setStatusMsg("");
+    setErrorMsg("");
+    try {
+      const direct = await readAllHeadersAndRowsFromFile(file);
+      let rawHeaders = direct.headers;
+      let rawRows = direct.rows;
+
+      if (!rawRows || rawRows.length === 0) {
+        const parsed = await parseExcelSmart(
+          file,
+          columns.filter((c) => !BASE_KPM_COLUMNS.includes(c))
+        );
+        rawRows = (parsed.rows || []).map(smartNormalizeRow);
+        rawHeaders = parsed.extraColumns || [];
+      }
+
+      const combined = [...normalizedKpmList, ...rawRows];
+      const { uniqueRows, duplicateIds } = deduplicateKpmRows(combined);
+
+      const existingSystemHeaders = new Set([
+        ...(BASE_KPM_COLUMNS || []).map(canonicalHeader),
+        ...(extraColumns || []).map(canonicalHeader),
+        ...columns.map(canonicalHeader),
+      ]);
+
+      const allImportedHeaders = new Set((rawHeaders || []).map(canonicalHeader).filter(Boolean));
+      rawRows.forEach((r) => {
+        Object.keys(r).forEach((k) => {
+          if (!SYSTEM_META_KEYS.has(k)) {
+            const h = canonicalHeader(k);
+            if (h && !HIDDEN_DISPLAY_HEADERS.has(h)) allImportedHeaders.add(h);
+          }
+        });
+      });
+
+      const uploadedHeaders = Array.from(allImportedHeaders).filter(
+        (h) => h && !HIDDEN_DISPLAY_HEADERS.has(h)
+      );
+
+      const newlyAddedHeaders = uploadedHeaders.filter((h) => !existingSystemHeaders.has(h));
+
+      if (uploadedHeaders.length > 0) {
+        const uploadedSet = new Set(uploadedHeaders);
+        const nextDeleted = deletedHeaders.filter((h) => !uploadedSet.has(canonicalHeader(h)));
+        setDeletedHeaders(nextDeleted);
+        localStorage.setItem("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
+      }
+
+      const mergedExtra = Array.from(
+        new Set([
+          ...(extraColumns || []).map(canonicalHeader).filter(Boolean),
+          ...columns.filter((c) => !BASE_KPM_COLUMNS.includes(c)),
+          ...uploadedHeaders.filter((c) => !BASE_KPM_COLUMNS.includes(c)),
+        ])
+      );
+
+      const alignedOrder = Array.from(new Set([...PREFERRED_ORDER, ...uploadedHeaders]));
+      setCustomColumnOrder(alignedOrder);
+      localStorage.setItem("ebukbes_col_order", JSON.stringify(alignedOrder));
+
+      localStorage.setItem("ebukbes_kpm", JSON.stringify(uniqueRows));
+      localStorage.setItem("ebukbes_cols", JSON.stringify(mergedExtra));
+      onLocalSync?.({ kpmList: uniqueRows, extraColumns: mergedExtra });
+
+      try {
+        await syncRowsToFirebase(uniqueRows, mergedExtra, duplicateIds);
+        const addedInfo =
+          newlyAddedHeaders.length > 0
+            ? ` · Header baru: ${newlyAddedHeaders.join(", ")}`
+            : "";
+        pushToast(
+          "Import Excel Sukses",
+          `${uniqueRows.length} data unik (${duplicateIds.length} duplikat dibersihkan)${addedInfo}.`,
+          "success"
+        );
+      } catch (err) {
+        pushToast("Sync Tertunda", `Data terimpor lokal, tapi gagal sync Firebase: ${err.message}`, "error");
+      }
+    } catch (err) {
+      pushToast("Gagal Impor", `Gagal impor: ${err.message}`, "error");
+    } finally {
+      setImporting(false);
+      e.target.value = "";
+    }
+  };
+
+  const handleExportPDF = () => {
+    const printCols = effectiveDisplayColumns.slice(0, 12);
+    const win = window.open("", "_blank", "width=1200,height=800");
+    if (!win) {
+      pushToast("Export Diblokir", "Pop-up diblokir browser. Izinkan pop-up untuk export PDF.", "error");
+      return;
+    }
+
+    const headHtml = `<th>NO</th>${printCols.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}`;
+    const bodyHtml = filtered
+      .map(
+        (row, idx) => `
+          <tr>
+            <td>${idx + 1}</td>
+            ${printCols.map((c) => `<td>${escapeHtml(getCellValue(row, c) || "-")}</td>`).join("")}
+          </tr>
+        `
+      )
+      .join("");
+
+    win.document.write(`
+      <!doctype html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <title>Database KPM - Export PDF</title>
+          <style>
+            @page { size: landscape; margin: 10mm; }
+            body { font-family: Arial, sans-serif; color: #0f172a; font-size: 9px; }
+            h2 { margin: 0 0 4px; font-size: 14px; }
+            p { margin: 0 0 8px; color: #475569; font-size: 9px; }
+            table { width: 100%; border-collapse: collapse; }
+            th, td { border: 1px solid #cbd5e1; padding: 4px 5px; text-align: left; vertical-align: top; }
+            th { background: #0f294a; color: #fff; font-size: 8px; text-transform: uppercase; }
+            tr:nth-child(even) { background: #f8fafc; }
+          </style>
+        </head>
+        <body>
+          <h2>Database KPM (${filtered.length} Data)</h2>
+          <p>Kabupaten: ${escapeHtml(filterKab)} · Kecamatan: ${escapeHtml(filterKec)} · Desa: ${escapeHtml(filterDesa)} · Dicetak: ${escapeHtml(getWitaNow())}</p>
+          <table>
+            <thead><tr>${headHtml}</tr></thead>
+            <tbody>${bodyHtml || `<tr><td colspan="${printCols.length + 1}">Tidak ada data</td></tr>`}</tbody>
+          </table>
+          <script>window.onload = () => { window.print(); };</script>
+        </body>
+      </html>
+    `);
+    win.document.close();
+    pushToast("Export PDF", `Menyiapkan ${filtered.length} baris untuk cetak PDF.`, "info");
+  };
+
+  const resetFilters = () => {
+    setSearch("");
+    setFilterKab("SEMUA");
+    setFilterKec("SEMUA");
+    setFilterDesa("SEMUA");
+    setSortBy("DEFAULT");
+    setSortDir("asc");
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Toast Notifikasi Melayang */}
+      {toasts.length > 0 && (
+        <div className="fixed top-4 right-4 z-[100] flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none">
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className={`pointer-events-auto p-3.5 rounded-2xl border shadow-2xl backdrop-blur-md flex items-start gap-2.5 text-xs ${
+                t.variant === "error"
+                  ? "bg-red-950/95 border-red-400/60 text-red-100"
+                  : t.variant === "info"
+                  ? "bg-sky-950/95 border-sky-400/60 text-sky-100"
+                  : "bg-emerald-950/95 border-emerald-400/60 text-emerald-100"
+              }`}
+            >
+              {t.variant === "error" ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-300" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-300" />
+              )}
+              <div className="flex-1 min-w-0">
+                <div className="font-bold">{t.title}</div>
+                <div className="opacity-90 break-words">{t.message}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
+                className="opacity-70 hover:opacity-100"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-white flex flex-wrap items-center gap-2">
+            <span>
+              Database KPM ({filtered.length} / {normalizedKpmList.length})
+            </span>
+            <button
+              type="button"
+              onClick={handleToggleLock}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 border transition ${
+                isCrudUnlocked
+                  ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/40 hover:bg-emerald-500/30"
+                  : "bg-slate-900/80 text-amber-300 border-amber-400/40 hover:bg-slate-800"
+              }`}
+              title={
+                isCrudUnlocked
+                  ? "Klik untuk mengunci Admin"
+                  : "Klik untuk masuk Admin (kode 123456)"
+              }
+            >
+              {isCrudUnlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+              {isCrudUnlocked ? "Admin Aktif" : "Mode Edit Data"}
+            </button>
+            {(loadingDb || busySync) && (
+              <span className="text-xs text-blue-300 font-normal"> · Sinkronisasi...</span>
+            )}
+          </h2>
+          <p className="text-xs text-blue-200/80">
+            {effectiveDisplayColumns.length} Tampil · {hiddenHeaders.length} Hidden · {frozenColumns.length} Freeze
+            {isCompactViewport ? " · Mode Mobile Geser Penuh" : " · Edit baris langsung aktif"}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={openCreate}
+            disabled={!isCrudUnlocked}
+            className="btn-orange-gloss disabled:opacity-40 px-3.5 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <Plus className="w-4 h-4" /> Tambah KPM
+          </button>
+          <button
+            onClick={handleDeduplicateNow}
+            disabled={!isCrudUnlocked}
+            className="px-3.5 py-2 rounded-xl bg-teal-600/85 hover:bg-teal-500 disabled:opacity-40 border border-teal-300/30 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <ShieldCheck className="w-4 h-4" /> Cek Anti-Ganda
+          </button>
+          <button
+            onClick={() => {
+              if (!requireCrudAccess("edit massal")) return;
+              setBulkScope(selectedIds.length > 0 ? "SELECTED" : "FILTERED");
+              setBulkModalOpen(true);
+            }}
+            disabled={!isCrudUnlocked}
+            className="px-3.5 py-2 rounded-xl bg-indigo-600/85 hover:bg-indigo-500 disabled:opacity-40 border border-indigo-300/30 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <Layers className="w-4 h-4" /> Edit Massal
+          </button>
+          <button
+            onClick={() => {
+              if (!requireCrudAccess("format data")) return;
+              setFormatScope(selectedIds.length > 0 ? "SELECTED" : "ALL");
+              setFormatModalOpen(true);
+            }}
+            disabled={!isCrudUnlocked}
+            className="px-3.5 py-2 rounded-xl bg-amber-500/90 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5"
+          >
+            <Wand2 className="w-4 h-4" /> Format Data
+          </button>
+          <button
+            onClick={() => setShowColsPanel((v) => !v)}
+            className="glass-blue px-3.5 py-2 rounded-xl text-blue-100 text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <Columns className="w-4 h-4 text-orange-400" /> Kolom & Freeze
+          </button>
+          <label
+            className={`px-3.5 py-2 rounded-xl bg-blue-600/80 border border-blue-300/30 text-white text-xs font-semibold inline-flex items-center gap-1.5 ${
+              isCrudUnlocked ? "cursor-pointer hover:bg-blue-500" : "opacity-40 cursor-not-allowed"
+            }`}
+          >
+            <Upload className="w-4 h-4" />
+            {importing ? "Mapping..." : "Upload Excel"}
+            <input
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              disabled={!isCrudUnlocked}
+              onChange={handleExcelUpload}
+              className="hidden"
+            />
+          </label>
+          <button
+            onClick={handleExportPDF}
+            className="px-3 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1"
+          >
+            <Printer className="w-3.5 h-3.5" /> PDF
+          </button>
+          <button
+            onClick={() => {
+              exportRowsToExcel(filtered, effectiveDisplayColumns);
+              pushToast("Export XLSX", `${filtered.length} baris diekspor ke Excel.`, "success");
+            }}
+            className="px-3 py-2 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1"
+          >
+            <Download className="w-3.5 h-3.5" /> XLSX
+          </button>
+          <button
+            onClick={() => {
+              exportRowsToCSV(filtered, effectiveDisplayColumns);
+              pushToast("Export CSV", `${filtered.length} baris diekspor ke CSV.`, "success");
+            }}
+            className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-blue-300/20 text-blue-100 text-xs font-semibold"
+          >
+            CSV
+          </button>
+          <button
+            onClick={handleDeleteAll}
+            disabled={!isCrudUnlocked || normalizedKpmList.length === 0}
+            className="px-3 py-2 rounded-xl bg-red-900/70 hover:bg-red-800 disabled:opacity-40 border border-red-400/30 text-red-100 text-xs font-semibold"
+          >
+            Hapus Semua
+          </button>
+        </div>
+      </div>
+
+      {selectedIds.length > 0 && (
+        <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="font-semibold text-amber-200">{selectedIds.length} baris KPM diceklis</div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={!isCrudUnlocked}
+              onClick={() => {
+                if (!requireCrudAccess("edit baris terpilih")) return;
+                setBulkScope("SELECTED");
+                setBulkModalOpen(true);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-indigo-600 disabled:opacity-40 text-white font-semibold"
+            >
+              Edit Baris Terpilih
+            </button>
+            <button
+              type="button"
+              disabled={!isCrudUnlocked}
+              onClick={() => {
+                if (!requireCrudAccess("format baris terpilih")) return;
+                setFormatScope("SELECTED");
+                setFormatModalOpen(true);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-amber-400 disabled:opacity-40 text-slate-950 font-bold"
+            >
+              Format Baris Terpilih
+            </button>
+            <button
+              type="button"
+              disabled={!isCrudUnlocked}
+              onClick={handleDeleteSelected}
+              className="px-3 py-1.5 rounded-lg bg-red-600 disabled:opacity-40 text-white font-semibold"
+            >
+              Hapus Terpilih ({selectedIds.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200"
+            >
+              Batal Ceklis
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showColsPanel && (
+        <div className="glass-blue p-4 rounded-2xl space-y-4">
+          <form onSubmit={addColumnToSystem} className="flex flex-col sm:flex-row gap-2">
+            <input
+              required
+              disabled={!isCrudUnlocked}
+              value={newColName}
+              onChange={(e) => setNewColName(e.target.value)}
+              placeholder="Tambah header baru (Admin)..."
+              className="flex-1 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white disabled:opacity-50"
+            />
+            <button
+              disabled={!isCrudUnlocked}
+              className="btn-orange-gloss disabled:opacity-40 px-4 py-2 rounded-xl text-xs font-semibold text-white"
+            >
+              + Tambah Header
+            </button>
+          </form>
+
+          <form onSubmit={handleRenameColumn} className="flex flex-col sm:flex-row gap-2">
+            <select
+              value={renameTarget}
+              onChange={(e) => {
+                setRenameTarget(e.target.value);
+                setRenameValue(e.target.value);
+              }}
+              className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-xs text-white"
+            >
+              {columns.map((c) => (
+                <option key={c} value={c}>
+                  Edit Header: {c}
+                </option>
+              ))}
+            </select>
+            <input
+              disabled={!isCrudUnlocked}
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              placeholder="Nama header baru (Admin)..."
+              className="flex-1 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white disabled:opacity-50"
+            />
+            <button
+              disabled={!isCrudUnlocked}
+              className="px-4 py-2 rounded-xl bg-blue-600 disabled:opacity-40 text-xs font-semibold text-white"
+            >
+              Simpan Edit Header
+            </button>
+          </form>
+
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-blue-200">
+              <span>
+                Urutan, Freeze & Hide Header (bebas tanpa Admin):{" "}
+                <Pin className="w-3 h-3 inline text-amber-300" /> Freeze ·{" "}
+                <Eye className="w-3 h-3 inline text-sky-300" /> Hide/Show · &lt; &gt; Geser
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {hiddenHeaders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHiddenHeaders([]);
+                      localStorage.removeItem("ebukbes_hidden_cols");
+                      pushToast("Header Ditampilkan", "Semua header yang di-hide dimunculkan kembali.", "success");
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/30 text-sky-200 hover:bg-sky-500/30"
+                  >
+                    Tampilkan Semua ({hiddenHeaders.length})
+                  </button>
+                )}
+                {frozenColumns.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFrozenColumns([]);
+                      localStorage.removeItem("ebukbes_frozen_cols");
+                      pushToast("Freeze Dilepas", "Semua Freeze kolom dilepas.", "info");
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/30 text-amber-200 hover:bg-amber-500/30"
+                  >
+                    Lepas Semua Freeze
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={resetColumnOrder}
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 border border-white/15 hover:bg-slate-800"
+                >
+                  Reset Urutan
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {columns.map((c, idx) => {
+                const isFrozen = frozenSet.has(c);
+                const isHidden = hiddenHeadersSet.has(c);
+                return (
+                  <span
+                    key={c}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] ${
+                      isHidden
+                        ? "bg-slate-900/60 border-slate-600/40 text-slate-400 line-through"
+                        : isFrozen
+                        ? "bg-amber-500/20 border-amber-400/50 text-amber-100"
+                        : "bg-slate-950/80 border-white/10 text-blue-100"
+                    }`}
+                  >
+                    <span className="text-orange-300 font-semibold no-underline">{idx + 1}.</span>
+                    <span>{c}</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleFreezeColumn(c)}
+                      className={isFrozen ? "text-amber-300 hover:text-white" : "text-slate-400 hover:text-amber-300"}
+                      title={isFrozen ? `Lepas Freeze ${c}` : `Freeze ${c}`}
+                    >
+                      {isFrozen ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleHideColumn(c)}
+                      className={isHidden ? "text-sky-300 hover:text-white" : "text-slate-400 hover:text-sky-300"}
+                      title={isHidden ? `Munculkan ${c}` : `Sembunyikan ${c}`}
+                    >
+                      {isHidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => moveColumnOrder(c, -1)}
+                      className="disabled:opacity-30 hover:text-amber-300"
+                      title="Geser ke kiri"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === columns.length - 1}
+                      onClick={() => moveColumnOrder(c, 1)}
+                      className="disabled:opacity-30 hover:text-amber-300"
+                      title="Geser ke kanan"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!isCrudUnlocked}
+                      onClick={() => handleDeleteHeader(c)}
+                      className="text-red-300 hover:text-red-200 disabled:opacity-30"
+                      title={isCrudUnlocked ? `Hapus header ${c}` : "Hapus header butuh Admin"}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="p-3 rounded-xl bg-red-500/20 border border-red-300/40 text-red-100 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" /> {errorMsg}
+        </div>
+      )}
+
+      {statusMsg && (
+        <div className="p-3 rounded-xl bg-emerald-500/20 border border-emerald-300/40 text-emerald-100 text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" /> {statusMsg}
+        </div>
+      )}
+
+      <div className="flex flex-col lg:flex-row gap-2">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-blue-200/70 absolute left-3 top-2.5" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Cari semua kolom (NO KK, NIK, NAMA, KABUPATEN, KECAMATAN, DESA/KELURAHAN)..."
+            className="w-full pl-9 pr-3 py-2 rounded-xl glass-blue text-xs text-white focus:outline-none focus:border-orange-400"
+          />
+        </div>
+        <select
+          value={`${sortBy}:${sortDir}`}
+          onChange={(e) => {
+            const [by, dir] = e.target.value.split(":");
+            setSortBy(by);
+            setSortDir(dir || "asc");
+          }}
+          className="px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
+        >
+          <option value="DEFAULT:asc">Sort: Urutan Asli</option>
+          <option value="KECAMATAN:asc">Sort: Kecamatan + Nama (A → Z)</option>
+          <option value="KECAMATAN:desc">Sort: Kecamatan + Nama (Z → A)</option>
+          <option value="NAMA:asc">Sort: Abjad Nama (A → Z)</option>
+          <option value="NAMA:desc">Sort: Abjad Nama (Z → A)</option>
+          <option value="DATE:desc">Sort: Tanggal Terbaru</option>
+          <option value="DATE:asc">Sort: Tanggal Terlama</option>
+          <option value="DESA/KELURAHAN:asc">Sort: Desa/Kelurahan (A → Z)</option>
+        </select>
+        <select
+          value={filterKab}
+          onChange={(e) => setFilterKab(e.target.value)}
+          className="px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
+        >
+          {kabOptions.map((k) => (
+            <option key={k} value={k}>
+              {k === "SEMUA" ? "Semua Kabupaten" : k}
+            </option>
+          ))}
+        </select>
+        <select
+          value={filterKec}
+          onChange={(e) => setFilterKec(e.target.value)}
+          className="px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
+        >
+          {kecOptions.map((k) => (
+            <option key={k} value={k}>
+              {k === "SEMUA" ? "Semua Kecamatan" : k}
+            </option>
+          ))}
+        </select>
+        <select
+          value={filterDesa}
+          onChange={(e) => setFilterDesa(e.target.value)}
+          className="px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
+        >
+          {desaOptions.map((d) => (
+            <option key={d} value={d}>
+              {d === "SEMUA" ? "Semua Desa/Kelurahan" : d}
+            </option>
+          ))}
+        </select>
+        {(search ||
+          sortBy !== "DEFAULT" ||
+          filterKab !== "SEMUA" ||
+          filterKec !== "SEMUA" ||
+          filterDesa !== "SEMUA") && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-xs text-slate-200 inline-flex items-center gap-1"
+          >
+            <RotateCcw className="w-3.5 h-3.5" /> Reset
+          </button>
+        )}
+      </div>
+
+      <div className="glass-blue rounded-2xl overflow-hidden">
+        <div className="overflow-x-auto overflow-y-auto max-h-[68vh] touch-pan-x overscroll-x-contain">
+          <table className="w-full text-left text-xs border-collapse min-w-[680px]">
+            <thead className="sticky top-0 z-20 bg-[#0A244D] text-orange-200 uppercase text-[10px] tracking-wider">
+              <tr>
+                <th
+                  style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
+                  className="p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-30 bg-[#0A244D]"
+                >
+                  <button
+                    type="button"
+                    onClick={toggleSelectAllFiltered}
+                    className="text-orange-200 hover:text-white"
+                    title="Pilih semua hasil filter"
+                  >
+                    {allFilteredSelected ? (
+                      <CheckSquare className="w-4 h-4" />
+                    ) : (
+                      <Square className="w-4 h-4" />
+                    )}
+                  </button>
+                </th>
+                <th
+                  style={{
+                    width: NO_COL_WIDTH,
+                    minWidth: NO_COL_WIDTH,
+                    left: CHECKBOX_COL_WIDTH,
+                  }}
+                  className="p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-30 bg-[#0A244D]"
+                >
+                  NO
+                </th>
+                {effectiveDisplayColumns.map((col) => {
+                  const isSorted = sortBy === col;
+                  const isFrozen = effectiveFrozenSet.has(col);
+                  const colW = getResponsiveColWidth(col);
+                  const origIdx = columns.indexOf(col);
+                  return (
+                    <th
+                      key={col}
+                      draggable={!isCompactViewport}
+                      onDragStart={() => setDragCol(col)}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={() => handleDropColumn(col)}
+                      style={{
+                        width: colW,
+                        minWidth: colW,
+                        ...(isFrozen ? { left: effectiveFrozenLeftMap[col] } : {}),
+                      }}
+                      className={`p-2.5 sm:p-3 border-b border-blue-300/20 whitespace-nowrap group ${
+                        !isCompactViewport ? "cursor-grab active:cursor-grabbing" : ""
+                      } ${
+                        isFrozen
+                          ? "sticky z-30 bg-[#0F2F63] border-r border-amber-400/35"
+                          : "bg-[#0A244D]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleHeaderSort(col)}
+                          className="inline-flex items-center gap-1 hover:text-white truncate"
+                          title={
+                            col === "KECAMATAN"
+                              ? "Urutkan Kecamatan lalu Nama sesuai abjad"
+                              : `Urutkan berdasarkan ${col}`
+                          }
+                        >
+                          <span>{col}</span>
+                          {isSorted ? (
+                            sortDir === "asc" ? (
+                              <ArrowUp className="w-3 h-3 text-amber-300 shrink-0" />
+                            ) : (
+                              <ArrowDown className="w-3 h-3 text-amber-300 shrink-0" />
+                            )
+                          ) : (
+                            <ArrowUpDown className="w-3 h-3 opacity-50 group-hover:opacity-100 shrink-0" />
+                          )}
+                        </button>
+
+                        <div className="inline-flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => toggleFreezeColumn(col)}
+                            className={`p-0.5 rounded transition ${
+                              frozenSet.has(col)
+                                ? "text-amber-300 hover:text-white"
+                                : "opacity-50 hover:opacity-100 text-blue-200"
+                            }`}
+                            title={frozenSet.has(col) ? `Lepas Freeze ${col}` : `Freeze ${col}`}
+                          >
+                            {frozenSet.has(col) ? (
+                              <PinOff className="w-3 h-3" />
+                            ) : (
+                              <Pin className="w-3 h-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleHideColumn(col)}
+                            className="p-0.5 rounded opacity-50 hover:opacity-100 text-sky-200"
+                            title={`Sembunyikan ${col}`}
+                          >
+                            <EyeOff className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={origIdx === 0}
+                            onClick={() => moveColumnOrder(col, -1)}
+                            className="opacity-60 hover:opacity-100 disabled:opacity-20 text-blue-200"
+                            title="Geser kiri"
+                          >
+                            <ChevronLeft className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={origIdx === columns.length - 1}
+                            onClick={() => moveColumnOrder(col, 1)}
+                            className="opacity-60 hover:opacity-100 disabled:opacity-20 text-blue-200"
+                            title="Geser kanan"
+                          >
+                            <ChevronRight className="w-3 h-3" />
+                          </button>
+                          {isCrudUnlocked && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenameTarget(col);
+                                  setRenameValue(col);
+                                  setShowColsPanel(true);
+                                }}
+                                className="opacity-60 hover:opacity-100 text-blue-200"
+                                title={`Edit nama header ${col}`}
+                              >
+                                <Pencil className="w-2.5 h-2.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteHeader(col)}
+                                className="opacity-60 hover:opacity-100 text-rose-300"
+                                title={`Hapus header ${col}`}
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </th>
+                  );
+                })}
+                <th
+                  className={`p-2.5 sm:p-3 border-b border-l border-blue-300/20 bg-[#0A244D] ${
+                    isCompactViewport ? "" : "sticky right-0 z-30"
+                  }`}
+                >
+                  AKSI
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-blue-200/10">
+              {filtered.map((row, idx) => {
+                const checked = selectedSet.has(String(row.id));
+                const rowBg = checked ? "bg-[#2C2A18]" : "bg-[#091D3D]";
+                return (
+                  <tr
+                    key={row.id}
+                    className={`transition ${checked ? "bg-amber-500/15" : "hover:bg-blue-500/15"}`}
+                  >
+                    <td
+                      style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
+                      className={`p-2.5 sm:p-3 sticky z-10 border-r border-blue-300/10 ${rowBg}`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleSelectRow(row.id)}
+                        className="text-blue-200 hover:text-amber-300"
+                      >
+                        {checked ? (
+                          <CheckSquare className="w-4 h-4 text-amber-300" />
+                        ) : (
+                          <Square className="w-4 h-4" />
+                        )}
+                      </button>
+                    </td>
+                    <td
+                      style={{
+                        width: NO_COL_WIDTH,
+                        minWidth: NO_COL_WIDTH,
+                        left: CHECKBOX_COL_WIDTH,
+                      }}
+                      className={`p-2.5 sm:p-3 sticky z-10 border-r border-blue-300/10 text-blue-200/70 ${rowBg}`}
+                    >
+                      {idx + 1}
+                    </td>
+                    {effectiveDisplayColumns.map((col) => {
+                      const rawVal = getCellValue(row, col);
+                      const cfg = fieldConfigs[col] || {};
+                      const displayVal =
+                        rawVal === ""
+                          ? "-"
+                          : cfg.type === "currency"
+                          ? formatRupiah(rawVal)
+                          : cfg.type === "checkbox"
+                          ? parseChecklistValues(rawVal).join(", ") || "-"
+                          : String(rawVal);
+                      const isFrozen = effectiveFrozenSet.has(col);
+                      const colW = getResponsiveColWidth(col);
+                      return (
+                        <td
+                          key={col}
+                          style={{
+                            width: colW,
+                            minWidth: colW,
+                            ...(isFrozen ? { left: effectiveFrozenLeftMap[col] } : {}),
+                          }}
+                          className={`p-2.5 sm:p-3 whitespace-nowrap ${
+                            isFrozen
+                              ? `sticky z-10 border-r border-amber-400/25 ${
+                                  checked ? "bg-[#2C2A18]" : "bg-[#0C254F]"
+                                }`
+                              : ""
+                          } ${
+                            col === "NAMA" || col === "NAMA KEPALA KELUARGA"
+                              ? "font-semibold text-white"
+                              : "text-blue-50/90"
+                          }`}
+                        >
+                          {displayVal}
+                        </td>
+                      );
+                    })}
+                    <td
+                      className={`p-2.5 sm:p-3 border-l border-blue-300/15 whitespace-nowrap ${rowBg} ${
+                        isCompactViewport ? "" : "sticky right-0 z-10"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={() => openEdit(row)}
+                          className="p-1.5 rounded-lg bg-blue-500/30 hover:bg-blue-500/50 text-blue-100"
+                          title="Edit Data KPM (Langsung)"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => deleteRecord(row.id)}
+                          disabled={!isCrudUnlocked}
+                          className="p-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/35 disabled:opacity-35 text-orange-300"
+                          title={isCrudUnlocked ? "Hapus" : "Hapus terkunci (Admin 123456)"}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {!loadingDb && filtered.length === 0 && (
+                <tr>
+                  <td
+                    colSpan={effectiveDisplayColumns.length + 3}
+                    className="p-6 text-center text-blue-200/70"
+                  >
+                    Belum ada data KPM. Buka gembok Admin (<b>123456</b>) lalu klik <b>Upload Excel</b> atau <b>Tambah KPM</b>.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Bar Kolom Terkunci di Bawah khusus Mobile */}
+        {isCompactViewport && frozenColumns.length > 0 && (
+          <div className="px-3 py-2 bg-[#071936] border-t border-amber-400/30 flex items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-1.5 flex-wrap text-amber-200">
+              <Pin className="w-3.5 h-3.5 shrink-0" />
+              <span className="font-semibold">Kolom dikunci (mode bawah):</span>
+              {mobileLockedPreview &&
+                frozenColumns.map((col) => (
+                  <span
+                    key={col}
+                    className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/30 text-amber-100"
+                  >
+                    {col}
+                  </span>
+                ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileLockedPreview((v) => !v)}
+              className="text-sky-300 hover:underline shrink-0"
+            >
+              {mobileLockedPreview ? "Sembunyikan" : "Lihat"}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Modal Tambah / Edit Data + Panel Atur Tipe Field (Admin) */}
+      {modalOpen && (editingId || isCrudUnlocked) && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="glass-blue w-full max-w-4xl max-h-[88vh] overflow-y-auto rounded-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-white">
+                {editingId ? "Edit Data KPM" : "Tambah Data KPM"}
+              </h3>
+              <div className="flex items-center gap-2">
+                {isCrudUnlocked && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openFieldConfigFor(configTargetCol || effectiveDisplayColumns[0] || "STATUS")
+                    }
+                    className="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-semibold hover:bg-amber-500/30 inline-flex items-center gap-1.5"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" /> Atur Field (Admin)
+                  </button>
+                )}
+                <button onClick={() => setModalOpen(false)} className="text-blue-200 hover:text-white">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {isCrudUnlocked && showFieldConfig && (
+              <form
+                onSubmit={handleSaveFieldConfig}
+                className="p-3.5 rounded-2xl bg-slate-950/85 border border-amber-400/35 space-y-3 text-xs"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-amber-200 mb-1">Field Target</label>
+                    <select
+                      value={configTargetCol}
+                      onChange={(e) => openFieldConfigFor(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-xl bg-slate-900 border border-white/15 text-white"
+                    >
+                      {columns.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-amber-200 mb-1">Tipe Input</label>
+                    <select
+                      value={configType}
+                      onChange={(e) => setConfigType(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-xl bg-slate-900 border border-white/15 text-white"
+                    >
+                      <option value="text">Teks (Input)</option>
+                      <option value="date">Tanggal (Date Picker)</option>
+                      <option value="currency">Rupiah (Rp)</option>
+                      <option value="number">Angka (Number)</option>
+                      <option value="select">Dropdown (Pilihan)</option>
+                      <option value="checkbox">Ceklist (Multi Pilihan)</option>
+                      <option value="tel">Telepon / HP</option>
+                      <option value="textarea">Paragraf / Catatan</option>
+                    </select>
+                  </div>
+                  <div className="flex items-end pb-1">
+                    <label className="inline-flex items-center gap-2 text-blue-100">
+                      <input
+                        type="checkbox"
+                        disabled={configType !== "select" && configType !== "checkbox"}
+                        checked={
+                          (configType === "select" || configType === "checkbox") && configStrictSelect
+                        }
+                        onChange={(e) => setConfigStrictSelect(e.target.checked)}
+                      />
+                      Kunci pilihan (tanpa ketik manual)
+                    </label>
+                  </div>
+                </div>
+                {(configType === "select" || configType === "checkbox") && (
+                  <div>
+                    <label className="block text-[10px] text-amber-200 mb-1">
+                      Opsi {configType === "checkbox" ? "Ceklist" : "Dropdown"} (pisahkan dengan koma)
+                    </label>
+                    <input
+                      value={configOptionsText}
+                      onChange={(e) => setConfigOptionsText(e.target.value)}
+                      placeholder={
+                        configType === "checkbox"
+                          ? "Contoh: BALITA, IBU HAMIL, ANAK SD, LANSIA"
+                          : "Contoh: AKTIF, NONAKTIF, MENINGGAL, PINDAH"
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/15 text-white"
+                    />
+                  </div>
+                )}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowFieldConfig(false)}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200"
+                  >
+                    Tutup
+                  </button>
+                  <button className="px-3.5 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold">
+                    Simpan Aturan Field
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <form
+              onSubmit={saveRecord}
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
+            >
+              {effectiveDisplayColumns.map((col) => {
+                const cfg = fieldConfigs[col] || {};
+                const hasPreset = Array.isArray(DROPDOWN_PRESETS[col]);
+                const fieldType = cfg.type || (hasPreset ? "select" : "text");
+                const baseOpts = Array.isArray(cfg.options) ? cfg.options : DROPDOWN_PRESETS[col] || [];
+                const dynamicOpts =
+                  col === "KABUPATEN"
+                    ? kabOptions.filter((x) => x !== "SEMUA")
+                    : col === "KECAMATAN"
+                    ? kecOptions.filter((x) => x !== "SEMUA")
+                    : col === "DESA/KELURAHAN"
+                    ? desaOptions.filter((x) => x !== "SEMUA")
+                    : [];
+                const options = Array.from(new Set([...baseOpts, ...dynamicOpts]));
+                const currentVal = formData[col] ?? "";
+                const isStrict =
+                  (fieldType === "select" || fieldType === "checkbox") && Boolean(cfg.strictSelect);
+                const allowManualToggle =
+                  (fieldType === "select" || fieldType === "checkbox") && (!isStrict || isCrudUnlocked);
+                const isCustomMode = allowManualToggle && Boolean(customSelectFields[col]);
+                const isOutside = currentVal !== "" && !options.includes(String(currentVal));
+                const checkedChecklist = parseChecklistValues(currentVal);
+
+                return (
+                  <div key={col} className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="block text-[10px] font-semibold text-orange-200">
+                        {col}
+                      </label>
+                      <div className="flex items-center gap-2">
+                        {allowManualToggle && (
+                          <button
+                            type="button"
+                            onClick={() => setCustomSelectFields((p) => ({ ...p, [col]: !p[col] }))}
+                            className="text-[10px] text-sky-300 hover:underline"
+                          >
+                            {isCustomMode
+                              ? fieldType === "checkbox"
+                                ? "Ceklist"
+                                : "Dropdown"
+                              : "Ketik Manual"}
+                          </button>
+                        )}
+                        {isCrudUnlocked && (
+                          <button
+                            type="button"
+                            onClick={() => openFieldConfigFor(col)}
+                            className="text-[10px] text-amber-300 hover:underline"
+                          >
+                            Atur
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {fieldType === "checkbox" && !isCustomMode ? (
+                      <div className="p-2.5 rounded-xl bg-slate-950/85 border border-blue-300/25 flex flex-wrap gap-2 max-h-28 overflow-y-auto">
+                        {options.length > 0 ? (
+                          options.map((opt) => {
+                            const active = checkedChecklist.includes(opt);
+                            return (
+                              <button
+                                key={opt}
+                                type="button"
+                                onClick={() => {
+                                  const next = active
+                                    ? checkedChecklist.filter((x) => x !== opt)
+                                    : [...checkedChecklist, opt];
+                                  setFormData({ ...formData, [col]: next.join(", ") });
+                                }}
+                                className={`px-2 py-1 rounded-lg text-[11px] border inline-flex items-center gap-1 transition ${
+                                  active
+                                    ? "bg-emerald-500/25 border-emerald-400/60 text-emerald-100 font-semibold"
+                                    : "bg-slate-900 border-white/10 text-blue-200 hover:border-amber-400/50"
+                                }`}
+                              >
+                                {active ? (
+                                  <CheckSquare className="w-3.5 h-3.5 text-emerald-300" />
+                                ) : (
+                                  <Square className="w-3.5 h-3.5 text-slate-400" />
+                                )}
+                                <span>{opt}</span>
+                              </button>
+                            );
+                          })
+                        ) : (
+                          <span className="text-[11px] text-blue-200/70">
+                            Belum ada opsi ceklist. Klik <b>Atur</b> untuk menambah opsi.
+                          </span>
+                        )}
+                      </div>
+                    ) : fieldType === "select" && !isCustomMode ? (
+                      <select
+                        value={currentVal}
+                        onChange={(e) => setFormData({ ...formData, [col]: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950/85 border border-blue-300/25 text-xs text-white focus:outline-none focus:border-orange-400"
+                      >
+                        <option value="">-- Pilih {col} --</option>
+                        {isOutside && <option value={currentVal}>{currentVal}</option>}
+                        {options.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    ) : fieldType === "textarea" ? (
+                      <textarea
+                        rows={2}
+                        value={currentVal}
+                        onChange={(e) => setFormData({ ...formData, [col]: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white focus:outline-none focus:border-orange-400"
+                      />
+                    ) : fieldType === "currency" ? (
+                      <div className="relative">
+                        <span className="text-[10px] text-amber-300 font-semibold absolute left-3 top-2.5">
+                          Rp
+                        </span>
+                        <input
+                          type="number"
+                          value={String(currentVal).replace(/[^\d.-]+/g, "")}
+                          onChange={(e) => setFormData({ ...formData, [col]: e.target.value })}
+                          className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white focus:outline-none focus:border-orange-400"
+                        />
+                      </div>
+                    ) : (
+                      <input
+                        type={
+                          fieldType === "date" || fieldType === "number" || fieldType === "tel"
+                            ? fieldType
+                            : "text"
+                        }
+                        value={currentVal}
+                        onChange={(e) => setFormData({ ...formData, [col]: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white focus:outline-none focus:border-orange-400"
+                      />
+                    )}
+                  </div>
+                );
+              })}
+              <div className="sm:col-span-2 lg:col-span-3 flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-xs text-slate-200"
+                >
+                  Batal
+                </button>
+                <button className="btn-orange-gloss px-5 py-2 rounded-xl text-xs font-semibold text-white">
+                  Simpan Data
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {bulkModalOpen && isCrudUnlocked && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="glass-blue w-full max-w-lg rounded-2xl p-5 space-y-4">
+            <div className="flex justify-between items-center">
+              <h3 className="text-base font-bold text-white">Edit Massal Kolom KPM</h3>
+              <button onClick={() => setBulkModalOpen(false)} className="text-blue-200 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={applyBulkEdit} className="space-y-3 text-xs">
+              <div>
+                <label className="block text-[10px] text-orange-200 mb-1">Cakupan Data</label>
+                <select
+                  value={bulkScope}
+                  onChange={(e) => setBulkScope(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                >
+                  <option value="SELECTED">Baris Terceklis ({selectedIds.length})</option>
+                  <option value="FILTERED">Hasil Filter Saat Ini ({filtered.length})</option>
+                  <option value="ALL">Seluruh Database KPM ({normalizedKpmList.length})</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] text-orange-200 mb-1">Kolom</label>
+                  <select
+                    value={bulkField}
+                    onChange={(e) => setBulkField(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                  >
+                    {columns.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] text-orange-200 mb-1">Mode</label>
+                  <select
+                    value={bulkMode}
+                    onChange={(e) => setBulkMode(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                  >
+                    <option value="SET">Timpa / Isi Nilai</option>
+                    <option value="PREFIX">Tambah di Depan</option>
+                    <option value="SUFFIX">Tambah di Belakang</option>
+                    <option value="CLEAR">Kosongkan</option>
+                  </select>
+                </div>
+              </div>
+              {bulkMode !== "CLEAR" && (
+                <div>
+                  <label className="block text-[10px] text-orange-200 mb-1">Nilai Baru</label>
+                  <input
+                    value={bulkValue}
+                    onChange={(e) => setBulkValue(e.target.value)}
+                    placeholder="Contoh: RANGDA MALINGKUNG / TAPIN UTARA / AKTIF"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                  />
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setBulkModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-200"
+                >
+                  Batal
+                </button>
+                <button className="btn-orange-gloss px-4 py-2 rounded-xl font-semibold text-white">
+                  Terapkan Edit Massal
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {formatModalOpen && isCrudUnlocked && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="glass-blue w-full max-w-xl rounded-2xl p-5 space-y-4">
+            <div className="flex justify-between items-center">
+              <h3 className="text-base font-bold text-white">Format Keseluruhan Data KPM</h3>
+              <button onClick={() => setFormatModalOpen(false)} className="text-blue-200 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={applyMassFormat} className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[10px] text-orange-200 mb-1">Cakupan</label>
+                  <select
+                    value={formatScope}
+                    onChange={(e) => setFormatScope(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                  >
+                    <option value="ALL">Seluruh Data ({normalizedKpmList.length})</option>
+                    <option value="FILTERED">Hasil Filter ({filtered.length})</option>
+                    <option value="SELECTED">Baris Terceklis ({selectedIds.length})</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] text-orange-200 mb-1">Format Huruf</label>
+                  <select
+                    value={textCaseMode}
+                    onChange={(e) => setTextCaseMode(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                  >
+                    <option value="UPPER">HURUF BESAR (UPPERCASE)</option>
+                    <option value="TITLE">Awal Kata Kapital (Title Case)</option>
+                    <option value="LOWER">huruf kecil (lowercase)</option>
+                    <option value="KEEP">Biarkan</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-4 pt-1">
+                <label className="inline-flex items-center gap-2 text-blue-100">
+                  <input
+                    type="checkbox"
+                    checked={trimSpaces}
+                    onChange={(e) => setTrimSpaces(e.target.checked)}
+                  />
+                  Rapikan spasi ganda & ujung
+                </label>
+                <label className="inline-flex items-center gap-2 text-blue-100">
+                  <input
+                    type="checkbox"
+                    checked={cleanDigitsId}
+                    onChange={(e) => setCleanDigitsId(e.target.checked)}
+                  />
+                  NIK, No. KK & No. Rek khusus angka
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <div>
+                  <label className="block text-[10px] text-orange-200 mb-1">
+                    Samakan Kabupaten (opsional)
+                  </label>
+                  <input
+                    value={presetKab}
+                    onChange={(e) => setPresetKab(e.target.value)}
+                    placeholder="mis. KAB. TAPIN"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-orange-200 mb-1">
+                    Samakan Kecamatan (opsional)
+                  </label>
+                  <input
+                    value={presetKec}
+                    onChange={(e) => setPresetKec(e.target.value)}
+                    placeholder="mis. TAPIN UTARA"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-orange-200 mb-1">
+                    Samakan Desa/Kelurahan (opsional)
+                  </label>
+                  <input
+                    value={presetDesa}
+                    onChange={(e) => setPresetDesa(e.target.value)}
+                    placeholder="mis. RANGDA MALINGKUNG"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-orange-200 mb-1">
+                    Samakan Status (opsional)
+                  </label>
+                  <input
+                    value={presetStatus}
+                    onChange={(e) => setPresetStatus(e.target.value)}
+                    placeholder="mis. Aktif"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setFormatModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-200"
+                >
+                  Batal
+                </button>
+                <button className="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 font-bold">
+                  Jalankan Format Data
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
