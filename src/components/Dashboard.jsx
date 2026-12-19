@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { ref, onValue } from "firebase/database";
 import { db } from "../config/firebase";
 import {
@@ -12,6 +12,11 @@ import {
   Clock,
   Activity,
   TrendingUp,
+  GraduationCap,
+  Layers,
+  Award,
+  Leaf,
+  Sparkles,
 } from "lucide-react";
 
 function getFieldValue(row, candidates = []) {
@@ -34,8 +39,26 @@ function getFieldValue(row, candidates = []) {
   return "";
 }
 
+function classifyGraduasi(row) {
+  const raw = getFieldValue(row, [
+    "kategoriGraduasi",
+    "GRADUASI",
+    "graduasi",
+    "graduasiStatus",
+    "STATUS GRADUASI",
+    "KET GRADUASI",
+  ]).toUpperCase();
+
+  if (!raw || raw === "-" || raw === "BELUM" || raw === "BELUM GRADUASI" || raw === "TIDAK") {
+    return null;
+  }
+  if (raw.includes("PPSE")) return "PPSE";
+  if (raw.includes("MANDIRI") || raw.includes("SEJAHTERA")) return "MANDIRI";
+  if (raw.includes("ALAMI")) return "ALAMI";
+  return "LAINNYA";
+}
+
 function formatWitaDateLong(date) {
-  // Format: dddd, dd mmmm yyyy (Bahasa Indonesia, zona WITA)
   const dayName = new Intl.DateTimeFormat("id-ID", {
     timeZone: "Asia/Makassar",
     weekday: "long",
@@ -70,6 +93,7 @@ export default function Dashboard({
   kpmList = [],
   anggotaList = [],
   pengurusList = [],
+  graduasiList = [],
   berkasList = [],
   geotagList = [],
   kegiatanList = [],
@@ -78,13 +102,11 @@ export default function Dashboard({
   const [liveKpm, setLiveKpm] = useState(null);
   const [isOnline, setIsOnline] = useState(true);
 
-  // Jam & Tanggal Real-Time (update tiap detik)
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
 
-  // Sinkronisasi Real-Time langsung ke node Firebase "kpm"
   useEffect(() => {
     const kpmRef = ref(db, "kpm");
     const unsub = onValue(
@@ -109,17 +131,12 @@ export default function Dashboard({
     return () => unsub();
   }, []);
 
-  // Gunakan data live Firebase jika tersedia, fallback ke props kpmList
   const activeKpm = liveKpm !== null ? liveKpm : kpmList;
 
   const stats = useMemo(() => {
     const sudahPerlinsos = activeKpm.filter((k) => {
       const val = getFieldValue(k, ["STATUS PERLINSOS", "statusPerlinsos", "PERLINSOS"]).toLowerCase();
-      return (
-        val.includes("sudah") ||
-        val.includes("aktif") ||
-        val.includes("terverifikasi")
-      );
+      return val.includes("sudah") || val.includes("aktif") || val.includes("terverifikasi");
     }).length;
 
     const byKelurahan = activeKpm.reduce((acc, k) => {
@@ -147,6 +164,39 @@ export default function Dashboard({
     };
   }, [activeKpm]);
 
+  const graduasiStats = useMemo(() => {
+    const source = graduasiList.length > 0 ? graduasiList : activeKpm;
+    let ppse = 0;
+    let mandiri = 0;
+    let alami = 0;
+    let lainnya = 0;
+
+    source.forEach((row) => {
+      const kat = classifyGraduasi(row);
+      if (!kat) return;
+      if (kat === "PPSE") ppse += 1;
+      else if (kat === "MANDIRI") mandiri += 1;
+      else if (kat === "ALAMI") alami += 1;
+      else lainnya += 1;
+    });
+
+    const total = ppse + mandiri + alami + lainnya;
+    const pct = (n) => (total > 0 ? Math.round((n / total) * 100) : 0);
+
+    return {
+      total,
+      ppse,
+      mandiri,
+      alami,
+      lainnya,
+      pctPpse: pct(ppse),
+      pctMandiri: pct(mandiri),
+      pctAlami: pct(alami),
+      pctLainnya: pct(lainnya),
+      persenDariKpm: activeKpm.length > 0 ? Math.round((total / activeKpm.length) * 100) : 0,
+    };
+  }, [activeKpm, graduasiList]);
+
   const cards = [
     {
       label: "Total KPM",
@@ -164,6 +214,15 @@ export default function Dashboard({
       accent: "from-emerald-400/25 to-teal-500/10 border-emerald-400/30",
       text: "text-emerald-300",
       iconBg: "bg-emerald-500/20 text-emerald-300",
+    },
+    {
+      label: "KPM Graduasi",
+      value: graduasiStats.total,
+      sub: `${graduasiStats.persenDariKpm}% dari total KPM`,
+      icon: GraduationCap,
+      accent: "from-yellow-400/25 to-amber-500/10 border-yellow-400/30",
+      text: "text-yellow-300",
+      iconBg: "bg-yellow-500/20 text-yellow-300",
     },
     {
       label: "Anggota Keluarga",
@@ -211,7 +270,6 @@ export default function Dashboard({
 
   return (
     <div className="space-y-5">
-      {/* Header Glossy dengan Tanggal (dddd, dd mmmm yyyy) & Jam Real-Time */}
       <div className="relative overflow-hidden rounded-3xl p-5 sm:p-6 bg-gradient-to-br from-[#0D2E5E]/90 via-[#0A2247]/85 to-[#06152D]/90 border border-white/15 backdrop-blur-xl shadow-2xl">
         <div className="absolute -top-20 -right-20 w-64 h-64 rounded-full bg-amber-400/15 blur-3xl pointer-events-none" />
         <div className="absolute -bottom-24 -left-16 w-64 h-64 rounded-full bg-sky-400/15 blur-3xl pointer-events-none" />
@@ -235,7 +293,6 @@ export default function Dashboard({
             </p>
           </div>
 
-          {/* Kartu Jam & Tanggal */}
           <div className="flex flex-col items-start md:items-end px-4 py-3 rounded-2xl bg-slate-950/50 border border-white/15 backdrop-blur-md shadow-inner">
             <div className="flex items-center gap-1.5 text-xs font-medium text-amber-300 capitalize">
               <Clock className="w-3.5 h-3.5" />
@@ -249,7 +306,6 @@ export default function Dashboard({
         </div>
       </div>
 
-      {/* Grid Kartu Statistik Glossy */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
         {cards.map((c) => {
           const Icon = c.icon;
@@ -276,7 +332,83 @@ export default function Dashboard({
         })}
       </div>
 
-      {/* Sebaran KPM per Wilayah / Sheet */}
+      <div className="relative overflow-hidden p-4 sm:p-5 rounded-3xl bg-gradient-to-br from-[#0B254D]/80 to-[#061630]/85 border border-white/15 backdrop-blur-xl shadow-xl space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="p-2 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-400/30">
+              <GraduationCap className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-white">Rincian Graduasi KPM</h3>
+              <p className="text-[11px] text-blue-200/75">
+                Total {graduasiStats.total} KPM graduasi dari {stats.totalKpm} total KPM
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            {
+              label: "PPSE",
+              val: graduasiStats.ppse,
+              pct: graduasiStats.pctPpse,
+              icon: Layers,
+              bar: "from-purple-400 to-indigo-500",
+              text: "text-purple-200",
+            },
+            {
+              label: "Mandiri",
+              val: graduasiStats.mandiri,
+              pct: graduasiStats.pctMandiri,
+              icon: Award,
+              bar: "from-emerald-400 to-teal-500",
+              text: "text-emerald-200",
+            },
+            {
+              label: "Alami",
+              val: graduasiStats.alami,
+              pct: graduasiStats.pctAlami,
+              icon: Leaf,
+              bar: "from-sky-400 to-cyan-500",
+              text: "text-sky-200",
+            },
+            {
+              label: "Lainnya / Proses",
+              val: graduasiStats.lainnya,
+              pct: graduasiStats.pctLainnya,
+              icon: Sparkles,
+              bar: "from-amber-400 to-orange-500",
+              text: "text-amber-200",
+            },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <div
+                key={item.label}
+                className="p-3.5 rounded-2xl bg-slate-950/55 border border-white/10 space-y-2"
+              >
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-white inline-flex items-center gap-1.5">
+                    <Icon className={`w-3.5 h-3.5 ${item.text}`} />
+                    {item.label}
+                  </span>
+                  <span className={`font-bold tabular-nums ${item.text}`}>
+                    {item.val} ({item.pct}%)
+                  </span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full bg-gradient-to-r ${item.bar} transition-all duration-500`}
+                    style={{ width: `${Math.max(item.val > 0 ? 6 : 0, item.pct)}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="relative overflow-hidden p-4 sm:p-5 rounded-3xl bg-gradient-to-br from-[#0B254D]/80 to-[#061630]/85 border border-white/15 backdrop-blur-xl shadow-xl">
         <div className="flex items-center justify-between gap-2 mb-4">
           <div className="flex items-center gap-2">
@@ -327,3 +459,6 @@ export default function Dashboard({
     </div>
   );
 }
+```[cite: 13]
+
+Setelah ketiga file tersebut (`src/components/Graduasi.jsx`, `src/App.jsx`, dan `src/components/Dashboard.jsx`) di-commit ke branch `main`, menu **Graduasi** otomatis muncul di sidebar desktop maupun navigasi bawah mobile, dan Dashboard inti langsung menampilkan total serta rincian PPSE, Mandiri, Alami, dan Lainnya/Proses secara real-time.
