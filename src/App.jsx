@@ -8,7 +8,6 @@ import Dashboard from "./components/Dashboard";
 import DataKPM from "./components/DataKPM";
 import AnggotaKeluarga from "./components/AnggotaKeluarga";
 import PengurusBantuan from "./components/PengurusBantuan";
-import Graduasi, { summarizeGraduasiRows } from "./components/Graduasi";
 import BerkasDrive from "./components/BerkasDrive";
 import Geotagging from "./components/Geotagging";
 import Kegiatan from "./components/Kegiatan";
@@ -17,7 +16,6 @@ import {
   Users,
   UserPlus,
   UserCheck,
-  GraduationCap,
   FolderOpen,
   MapPin,
   CalendarDays,
@@ -28,7 +26,6 @@ const MENU = [
   { id: "kpm", label: "Data KPM", icon: Users },
   { id: "art", label: "Anggota", icon: UserPlus },
   { id: "pengurus", label: "Pengurus", icon: UserCheck },
-  { id: "graduasi", label: "Graduasi", icon: GraduationCap },
   { id: "berkas", label: "Berkas", icon: FolderOpen },
   { id: "geotag", label: "Geotag", icon: MapPin },
   { id: "kegiatan", label: "Kegiatan", icon: CalendarDays },
@@ -38,31 +35,12 @@ const VALID_TABS = new Set(MENU.map((m) => m.id));
 const ACTIVE_TAB_KEY = "ebukbes_active_tab";
 const LEGACY_TAB_KEY = "ebukbes_kpm_active_tab";
 
-const STORAGE_KEYS = {
-  kpm: "ebukbes_kpm",
-  cols: "ebukbes_cols",
-  anggota: "ebukbes_anggota",
-  artCols: "ebukbes_art_cols",
-  pengurus: "ebukbes_pengurus",
-  berkas: "ebukbes_berkas",
-  geotags: "ebukbes_geotags",
-  kegiatan: "ebukbes_kegiatan",
-};
-
 function readLocalArray(key) {
   try {
     const raw = JSON.parse(localStorage.getItem(key) || "[]");
     return Array.isArray(raw) ? raw : [];
   } catch {
     return [];
-  }
-}
-
-function writeLocalArray(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // abaikan error storage
   }
 }
 
@@ -113,29 +91,15 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [tab, setTabState] = useState(() => getInitialTab());
 
-  const [kpmList, setKpmList] = useState(() => readLocalArray(STORAGE_KEYS.kpm));
-  const [kpmExtraColumns, setKpmExtraColumns] = useState(() =>
-    readLocalArray(STORAGE_KEYS.cols)
-  );
-  const [anggotaList, setAnggotaList] = useState(() =>
-    readLocalArray(STORAGE_KEYS.anggota)
-  );
-  const [pengurusList, setPengurusList] = useState(() =>
-    readLocalArray(STORAGE_KEYS.pengurus)
-  );
-  const [berkasList, setBerkasList] = useState(() =>
-    readLocalArray(STORAGE_KEYS.berkas)
-  );
-  const [geotagList, setGeotagList] = useState(() =>
-    readLocalArray(STORAGE_KEYS.geotags)
-  );
-  const [kegiatanList, setKegiatanList] = useState(() =>
-    readLocalArray(STORAGE_KEYS.kegiatan)
-  );
-  const [artExtraColumns, setArtExtraColumns] = useState(() =>
-    readLocalArray(STORAGE_KEYS.artCols)
-  );
+  const [kpmList, setKpmList] = useState(() => readLocalArray("ebukbes_kpm"));
+  const [kpmExtraColumns, setKpmExtraColumns] = useState(() => readLocalArray("ebukbes_cols"));
+  const [anggotaList, setAnggotaList] = useState(() => readLocalArray("ebukbes_anggota"));
+  const [pengurusList, setPengurusList] = useState(() => readLocalArray("ebukbes_pengurus"));
+  const [berkasList, setBerkasList] = useState(() => readLocalArray("ebukbes_berkas"));
+  const [geotagList, setGeotagList] = useState(() => readLocalArray("ebukbes_geotags"));
+  const [kegiatanList, setKegiatanList] = useState(() => readLocalArray("ebukbes_kegiatan"));
 
+  const [artExtraColumns, setArtExtraColumns] = useState(() => readLocalArray("ebukbes_art_cols"));
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
 
@@ -174,11 +138,11 @@ export default function App() {
     };
   }, []);
 
-  const notifySuccess = useCallback((title, message) => {
+  const notifySuccess = (title, message) => {
     setToast({ title, message });
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(null), 3500);
-  }, []);
+  };
 
   useEffect(() => {
     return () => {
@@ -186,40 +150,40 @@ export default function App() {
     };
   }, []);
 
-  const handleLocalSync = useCallback((patch = {}) => {
+  const handleLocalSync = (patch = {}) => {
     if (Array.isArray(patch.kpmList)) {
       setKpmList(patch.kpmList);
-      writeLocalArray(STORAGE_KEYS.kpm, patch.kpmList);
+      localStorage.setItem("ebukbes_kpm", JSON.stringify(patch.kpmList));
     }
     if (Array.isArray(patch.extraColumns)) {
       setKpmExtraColumns(patch.extraColumns);
-      writeLocalArray(STORAGE_KEYS.cols, patch.extraColumns);
+      localStorage.setItem("ebukbes_cols", JSON.stringify(patch.extraColumns));
     }
     if (Array.isArray(patch.anggotaList)) {
       setAnggotaList(patch.anggotaList);
-      writeLocalArray(STORAGE_KEYS.anggota, patch.anggotaList);
+      localStorage.setItem("ebukbes_anggota", JSON.stringify(patch.anggotaList));
     }
     if (Array.isArray(patch.artExtraColumns)) {
       setArtExtraColumns(patch.artExtraColumns);
-      writeLocalArray(STORAGE_KEYS.artCols, patch.artExtraColumns);
+      localStorage.setItem("ebukbes_art_cols", JSON.stringify(patch.artExtraColumns));
     }
     if (Array.isArray(patch.pengurusList)) {
       setPengurusList(patch.pengurusList);
-      writeLocalArray(STORAGE_KEYS.pengurus, patch.pengurusList);
+      localStorage.setItem("ebukbes_pengurus", JSON.stringify(patch.pengurusList));
     }
     if (Array.isArray(patch.berkasList)) {
       setBerkasList(patch.berkasList);
-      writeLocalArray(STORAGE_KEYS.berkas, patch.berkasList);
+      localStorage.setItem("ebukbes_berkas", JSON.stringify(patch.berkasList));
     }
     if (Array.isArray(patch.geotagList)) {
-      setGeotagList(patch.geotags ? patch.geotags : patch.geotagList);
-      writeLocalArray(STORAGE_KEYS.geotags, patch.geotagList);
+      setGeotagList(patch.geotagList);
+      localStorage.setItem("ebukbes_geotags", JSON.stringify(patch.geotagList));
     }
     if (Array.isArray(patch.kegiatanList)) {
       setKegiatanList(patch.kegiatanList);
-      writeLocalArray(STORAGE_KEYS.kegiatan, patch.kegiatanList);
+      localStorage.setItem("ebukbes_kegiatan", JSON.stringify(patch.kegiatanList));
     }
-  }, []);
+  };
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
@@ -239,21 +203,21 @@ export default function App() {
           ...(v && typeof v === "object" ? v : {}),
         }));
         setter(arr);
-        if (cacheKey) writeLocalArray(cacheKey, arr);
+        if (cacheKey) localStorage.setItem(cacheKey, JSON.stringify(arr));
       });
 
-    const u1 = bind("kpm", setKpmList, STORAGE_KEYS.kpm);
-    const u2 = bind("anggota", setAnggotaList, STORAGE_KEYS.anggota);
-    const u3 = bind("pengurus", setPengurusList, STORAGE_KEYS.pengurus);
-    const u4 = bind("berkas", setBerkasList, STORAGE_KEYS.berkas);
-    const u5 = bind("geotags", setGeotagList, STORAGE_KEYS.geotags);
-    const u6 = bind("kegiatan", setKegiatanList, STORAGE_KEYS.kegiatan);
+    const u1 = bind("kpm", setKpmList, "ebukbes_kpm");
+    const u2 = bind("anggota", setAnggotaList, "ebukbes_anggota");
+    const u3 = bind("pengurus", setPengurusList, "ebukbes_pengurus");
+    const u4 = bind("berkas", setBerkasList, "ebukbes_berkas");
+    const u5 = bind("geotags", setGeotagList, "ebukbes_geotags");
+    const u6 = bind("kegiatan", setKegiatanList, "ebukbes_kegiatan");
 
     const u7 = onValue(ref(db, "schema/artColumns"), (snap) => {
       const val = snap.val();
       if (Array.isArray(val)) {
         setArtExtraColumns(val);
-        writeLocalArray(STORAGE_KEYS.artCols, val);
+        localStorage.setItem("ebukbes_art_cols", JSON.stringify(val));
       }
     });
 
@@ -261,7 +225,7 @@ export default function App() {
       const val = snap.val();
       if (Array.isArray(val)) {
         setKpmExtraColumns(val);
-        writeLocalArray(STORAGE_KEYS.cols, val);
+        localStorage.setItem("ebukbes_cols", JSON.stringify(val));
       }
     });
 
@@ -322,8 +286,7 @@ export default function App() {
         (k) =>
           (p.kpmId && String(k.id) === String(p.kpmId)) ||
           (p.nik && String(k.nik).toLowerCase() === String(p.nik).toLowerCase()) ||
-          (p.nama &&
-            String(k.kepalaKeluarga).toLowerCase() === String(p.nama).toLowerCase())
+          (p.nama && String(k.kepalaKeluarga).toLowerCase() === String(p.nama).toLowerCase())
       );
       return {
         ...p,
@@ -367,11 +330,6 @@ export default function App() {
     return [...normalizedPengurus, ...derivedFromKpm];
   }, [pengurusList, enrichedKpmList, linkedAnggotaList]);
 
-  const graduasiSummary = useMemo(
-    () => summarizeGraduasiRows(enrichedKpmList),
-    [enrichedKpmList]
-  );
-
   if (!authReady) {
     return (
       <div className="min-h-screen flex items-center justify-center text-xs text-slate-300">
@@ -385,13 +343,7 @@ export default function App() {
   }
 
   return (
-    <Layout
-      menu={MENU}
-      tab={tab}
-      setTab={setTab}
-      user={user}
-      onLogout={() => signOut(auth)}
-    >
+    <Layout menu={MENU} tab={tab} setTab={setTab} user={user} onLogout={() => signOut(auth)}>
       {toast && (
         <div className="fixed bottom-4 right-4 z-50 rounded-xl bg-emerald-600/95 text-white px-4 py-2.5 text-xs shadow-lg">
           <div className="font-bold">{toast.title}</div>
@@ -403,8 +355,6 @@ export default function App() {
           kpmList={enrichedKpmList}
           anggotaList={linkedAnggotaList}
           pengurusList={linkedPengurusList}
-          graduasiList={graduasiSummary.list}
-          graduasiSummary={graduasiSummary}
           berkasList={berkasList}
           geotagList={geotagList}
           kegiatanList={kegiatanList}
@@ -432,15 +382,6 @@ export default function App() {
           pengurusList={linkedPengurusList}
           kpmList={enrichedKpmList}
           anggotaList={linkedAnggotaList}
-          onNotify={notifySuccess}
-          onLocalSync={handleLocalSync}
-        />
-      )}
-      {tab === "graduasi" && (
-        <Graduasi
-          kpmList={enrichedKpmList}
-          graduasiList={graduasiSummary.list}
-          extraColumns={kpmExtraColumns}
           onNotify={notifySuccess}
           onLocalSync={handleLocalSync}
         />
