@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ref, update, remove, onValue, set } from "firebase/database";
 import * as XLSX from "xlsx";
 import { db } from "../config/firebase";
@@ -41,6 +41,7 @@ import {
   Eye,
   EyeOff,
   SlidersHorizontal,
+  Sparkles,
 } from "lucide-react";
 
 const PREFERRED_ORDER = [
@@ -189,6 +190,7 @@ const SYSTEM_META_KEYS = new Set([
 
 const HIDDEN_DISPLAY_HEADERS = new Set(["NO", "ID", "UPDATEDAT", "CREATEDAT"]);
 const CRUD_UNLOCK_CODE = "123456";
+const PAGE_SIZE_OPTIONS = [25, 50, 100, "ALL"];
 
 function encodeFbKey(rawKey) {
   return String(rawKey ?? "")
@@ -638,7 +640,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     width: typeof window !== "undefined" ? window.innerWidth : 1280,
     height: typeof window !== "undefined" ? window.innerHeight : 800,
   }));
-  const [mobileLockedPreview, setMobileLockedPreview] = useState(true);
 
   useEffect(() => {
     const onResize = () => {
@@ -656,6 +657,18 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const isMobileLandscape =
     viewport.width >= 640 && viewport.width < 1024 && viewport.height < 520;
   const isCompactViewport = viewport.width < 768;
+
+  const [pageSize, setPageSize] = useState(() => {
+    try {
+      const saved = localStorage.getItem("ebukbes_kpm_pagesize");
+      if (saved === "ALL") return "ALL";
+      const n = Number(saved);
+      return [25, 50, 100].includes(n) ? n : 25;
+    } catch {
+      return 25;
+    }
+  });
+  const [currentPage, setCurrentPage] = useState(1);
 
   const [search, setSearch] = useState("");
   const [filterDesa, setFilterDesa] = useState("SEMUA");
@@ -684,11 +697,12 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const [frozenColumns, setFrozenColumns] = useState(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem("ebukbes_frozen_cols") || "[]");
-      return Array.isArray(saved) ? saved.map(canonicalHeader).filter(Boolean) : [];
+      const saved = JSON.parse(localStorage.getItem("ebukbes_frozen_cols") || "null");
+      if (Array.isArray(saved)) return saved.map(canonicalHeader).filter(Boolean);
     } catch {
-      return [];
+      // abaikan
     }
+    return ["NO KK", "NIK", "NAMA"];
   });
 
   const [hiddenHeaders, setHiddenHeaders] = useState(() => {
@@ -744,24 +758,18 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const [presetDesa, setPresetDesa] = useState("");
   const [presetStatus, setPresetStatus] = useState("");
 
-  const [statusMsg, setStatusMsg] = useState("");
-  const [errorMsg, setErrorMsg] = useState("");
   const [toasts, setToasts] = useState([]);
   const [loadingDb, setLoadingDb] = useState(true);
   const [importing, setImporting] = useState(false);
   const [busySync, setBusySync] = useState(false);
 
+  const tableScrollRef = useRef(null);
   const clearedByUserRef = useRef(false);
   const toastTimerRef = useRef({});
 
   const pushToast = (title, message, variant = "success") => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     setToasts((prev) => [...prev.slice(-3), { id, title, message, variant }]);
-    if (variant === "error") setErrorMsg(message);
-    else {
-      setErrorMsg("");
-      setStatusMsg(message);
-    }
     onNotify?.(title, message);
 
     toastTimerRef.current[id] = window.setTimeout(() => {
@@ -788,34 +796,34 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const requireCrudAccess = (actionLabel = "melakukan perubahan") => {
     if (isCrudUnlocked) return true;
     pushToast(
-      "Mode Admin Terkunci",
-      `Klik ikon gembok lalu masukkan kode 123456 untuk ${actionLabel}.`,
+      "Mode View (Terkunci)",
+      `Klik ikon gembok Admin (123456) untuk ${actionLabel}.`,
       "error"
     );
     return false;
   };
 
   const handleToggleLock = () => {
-    setErrorMsg("");
     if (isCrudUnlocked) {
       setIsCrudUnlocked(false);
       setShowFieldConfig(false);
-      pushToast("Mode Admin", "Mode Admin dikunci kembali.", "info");
+      setShowColsPanel(false);
+      setSelectedIds([]);
+      pushToast("Mode View Aktif", "Admin dikunci. Hanya view, cari, freeze & export.", "info");
       return;
     }
     const input = window.prompt("Masukkan kode akses Admin (6 digit):");
     if (input === null) return;
     if (String(input).trim() === CRUD_UNLOCK_CODE) {
       setIsCrudUnlocked(true);
-      pushToast("Akses Admin Terbuka", "Aksi admin (header, field, tambah, hapus, import) aktif.", "success");
+      pushToast("Admin Terbuka", "Ceklis, tambah, edit, hapus, import & kelola header aktif.", "success");
     } else {
-      pushToast("Akses Ditolak", "Kode gembok salah.", "error");
+      pushToast("Akses Ditolak", "Kode Admin salah.", "error");
     }
   };
 
   useEffect(() => {
     setLoadingDb(true);
-    setErrorMsg("");
 
     const kpmRef = ref(db, "kpm");
     const schemaRef = ref(db, "schema/kpmColumns");
@@ -924,35 +932,32 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const getResponsiveColWidth = (col) => {
     const base = getColumnWidth(col);
-    if (isMobilePortrait) return Math.min(base, 132);
-    if (isMobileLandscape) return Math.min(base, 155);
+    if (isMobilePortrait) return Math.min(base, 138);
+    if (isMobileLandscape) return Math.min(base, 160);
     return base;
   };
 
-  const effectiveFrozenSet = useMemo(() => {
-    if (!isCompactViewport) return frozenSet;
-    return new Set();
-  }, [isCompactViewport, frozenSet]);
-
+  // Freeze aktif di desktop & mobile agar NO KK / NIK / NAMA tetap menempel saat geser kanan
   const effectiveDisplayColumns = useMemo(() => {
     const visible = columns.filter((c) => !hiddenHeadersSet.has(c));
-    const frozen = visible.filter((c) => effectiveFrozenSet.has(c));
-    const normal = visible.filter((c) => !effectiveFrozenSet.has(c));
+    const frozen = visible.filter((c) => frozenSet.has(c));
+    const normal = visible.filter((c) => !frozenSet.has(c));
     return [...frozen, ...normal];
-  }, [columns, hiddenHeadersSet, effectiveFrozenSet]);
+  }, [columns, hiddenHeadersSet, frozenSet]);
 
   const effectiveFrozenLeftMap = useMemo(() => {
     const map = {};
-    let currentLeft = CHECKBOX_COL_WIDTH + NO_COL_WIDTH;
+    const baseOffset = (isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0) + NO_COL_WIDTH;
+    let currentLeft = baseOffset;
     effectiveDisplayColumns.forEach((col) => {
-      if (effectiveFrozenSet.has(col)) {
+      if (frozenSet.has(col)) {
         map[col] = currentLeft;
         currentLeft += getResponsiveColWidth(col);
       }
     });
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveDisplayColumns, effectiveFrozenSet, viewport.width, viewport.height]);
+  }, [effectiveDisplayColumns, frozenSet, isCrudUnlocked, viewport.width, viewport.height]);
 
   const kabOptions = useMemo(() => {
     const s = new Set(
@@ -1163,6 +1168,25 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     });
   }, [normalizedKpmList, search, filterKab, filterKec, filterDesa, columns, sortBy, sortDir]);
 
+  const totalPages = useMemo(() => {
+    if (pageSize === "ALL") return 1;
+    return Math.max(1, Math.ceil(filtered.length / pageSize));
+  }, [filtered.length, pageSize]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, filterKab, filterKec, filterDesa, sortBy, sortDir, pageSize]);
+
+  useEffect(() => {
+    if (currentPage > totalPages) setCurrentPage(totalPages);
+  }, [currentPage, totalPages]);
+
+  const paginatedRows = useMemo(() => {
+    if (pageSize === "ALL") return filtered;
+    const start = (currentPage - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, pageSize, currentPage]);
+
   const handleHeaderSort = (col) => {
     if (sortBy === col) {
       setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
@@ -1182,6 +1206,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     filtered.length > 0 && filtered.every((r) => selectedSet.has(String(r.id)));
 
   const toggleSelectRow = (id) => {
+    if (!requireCrudAccess("menceklis data")) return;
     const key = String(id);
     setSelectedIds((prev) =>
       prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]
@@ -1189,6 +1214,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   };
 
   const toggleSelectAllFiltered = () => {
+    if (!requireCrudAccess("menceklis semua data")) return;
     if (allFilteredSelected) {
       const removeSet = new Set(filtered.map((r) => String(r.id)));
       setSelectedIds((prev) => prev.filter((id) => !removeSet.has(String(id))));
@@ -1245,6 +1271,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   };
 
   const openEdit = (row) => {
+    if (!requireCrudAccess("mengedit data KPM")) return;
     setEditingId(row.id);
     const copy = {};
     columns.forEach((c) => (copy[c] = getCellValue(row, c) ?? ""));
@@ -1256,7 +1283,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const saveRecord = async (e) => {
     e.preventDefault();
-    if (!editingId && !requireCrudAccess("menambah data KPM")) return;
+    if (!requireCrudAccess(editingId ? "mengedit data KPM" : "menambah data KPM")) return;
 
     const candidate = smartNormalizeRow({
       ...formData,
@@ -1643,8 +1670,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       return;
     }
     setImporting(true);
-    setStatusMsg("");
-    setErrorMsg("");
     try {
       const direct = await readAllHeadersAndRowsFromFile(file);
       let rawHeaders = direct.headers;
@@ -1790,30 +1815,45 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     setSortDir("asc");
   };
 
+  const pageStartIdx = pageSize === "ALL" ? 0 : (currentPage - 1) * pageSize;
+
   return (
     <div className="space-y-4">
-      {/* Toast Notifikasi Melayang */}
+      <style>{`
+        @keyframes toast3dIn {
+          0% { opacity: 0; transform: translate3d(24px, -16px, -40px) rotateX(12deg) scale(0.94); }
+          100% { opacity: 1; transform: translate3d(0, 0, 0) rotateX(0deg) scale(1); }
+        }
+        .toast-3d {
+          animation: toast3dIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+          box-shadow: 0 20px 45px -12px rgba(2, 6, 23, 0.85), 0 0 0 1px rgba(255,255,255,0.08) inset, 0 8px 0 -4px rgba(15, 23, 42, 0.7);
+        }
+      `}</style>
+
+      {/* Toast & Notifikasi 3D Modern */}
       {toasts.length > 0 && (
-        <div className="fixed top-4 right-4 z-[100] flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none">
+        <div className="fixed top-4 right-4 z-[100] flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2rem)] pointer-events-none [perspective:900px]">
           {toasts.map((t) => (
             <div
               key={t.id}
-              className={`pointer-events-auto p-3.5 rounded-2xl border shadow-2xl backdrop-blur-md flex items-start gap-2.5 text-xs ${
+              className={`toast-3d pointer-events-auto p-3.5 rounded-2xl border backdrop-blur-xl flex items-start gap-2.5 text-xs ${
                 t.variant === "error"
-                  ? "bg-red-950/95 border-red-400/60 text-red-100"
+                  ? "bg-gradient-to-br from-rose-950/95 to-red-900/90 border-rose-400/60 text-rose-100"
                   : t.variant === "info"
-                  ? "bg-sky-950/95 border-sky-400/60 text-sky-100"
-                  : "bg-emerald-950/95 border-emerald-400/60 text-emerald-100"
+                  ? "bg-gradient-to-br from-cyan-950/95 to-sky-900/90 border-cyan-400/60 text-cyan-100"
+                  : "bg-gradient-to-br from-emerald-950/95 to-teal-900/90 border-emerald-400/60 text-emerald-100"
               }`}
             >
               {t.variant === "error" ? (
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-300" />
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" />
               ) : (
                 <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-300" />
               )}
               <div className="flex-1 min-w-0">
-                <div className="font-bold">{t.title}</div>
-                <div className="opacity-90 break-words">{t.message}</div>
+                <div className="font-extrabold tracking-wide flex items-center gap-1">
+                  <Sparkles className="w-3 h-3 opacity-80" /> {t.title}
+                </div>
+                <div className="opacity-90 break-words mt-0.5">{t.message}</div>
               </div>
               <button
                 type="button"
@@ -1827,6 +1867,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
       )}
 
+      {/* Header & Akses Admin */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-white flex flex-wrap items-center gap-2">
@@ -1836,88 +1877,91 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
             <button
               type="button"
               onClick={handleToggleLock}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 border transition ${
+              className={`px-2.5 py-1 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 border transition shadow-md ${
                 isCrudUnlocked
-                  ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/40 hover:bg-emerald-500/30"
-                  : "bg-slate-900/80 text-amber-300 border-amber-400/40 hover:bg-slate-800"
+                  ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/45 hover:bg-emerald-500/30"
+                  : "bg-slate-900/90 text-amber-300 border-amber-400/45 hover:bg-slate-800"
               }`}
               title={
                 isCrudUnlocked
-                  ? "Klik untuk mengunci Admin"
+                  ? "Klik untuk mengunci Admin (kembali ke View)"
                   : "Klik untuk masuk Admin (kode 123456)"
               }
             >
               {isCrudUnlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-              {isCrudUnlocked ? "Admin Aktif" : "Mode Edit Data"}
+              {isCrudUnlocked ? "Admin Aktif" : "Mode View"}
             </button>
             {(loadingDb || busySync) && (
-              <span className="text-xs text-blue-300 font-normal"> · Sinkronisasi...</span>
+              <span className="text-xs text-cyan-300 font-normal"> · Sinkronisasi...</span>
             )}
           </h2>
           <p className="text-xs text-blue-200/80">
-            {effectiveDisplayColumns.length} Tampil · {hiddenHeaders.length} Hidden · {frozenColumns.length} Freeze
-            {isCompactViewport ? " · Mode Mobile Geser Penuh" : " · Edit baris langsung aktif"}
+            {effectiveDisplayColumns.length} Tampil · {hiddenHeaders.length} Hidden ·{" "}
+            {frozenColumns.length} Freeze ({frozenColumns.join(", ") || "tidak ada"}) ·{" "}
+            {isCrudUnlocked ? "Mode Admin Penuh" : "Mode View (Cari, Freeze & Export)"}
           </p>
         </div>
 
         <div className="flex flex-wrap gap-2">
-          <button
-            onClick={openCreate}
-            disabled={!isCrudUnlocked}
-            className="btn-orange-gloss disabled:opacity-40 px-3.5 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5"
-          >
-            <Plus className="w-4 h-4" /> Tambah KPM
-          </button>
-          <button
-            onClick={handleDeduplicateNow}
-            disabled={!isCrudUnlocked}
-            className="px-3.5 py-2 rounded-xl bg-teal-600/85 hover:bg-teal-500 disabled:opacity-40 border border-teal-300/30 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-          >
-            <ShieldCheck className="w-4 h-4" /> Cek Anti-Ganda
-          </button>
-          <button
-            onClick={() => {
-              if (!requireCrudAccess("edit massal")) return;
-              setBulkScope(selectedIds.length > 0 ? "SELECTED" : "FILTERED");
-              setBulkModalOpen(true);
-            }}
-            disabled={!isCrudUnlocked}
-            className="px-3.5 py-2 rounded-xl bg-indigo-600/85 hover:bg-indigo-500 disabled:opacity-40 border border-indigo-300/30 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-          >
-            <Layers className="w-4 h-4" /> Edit Massal
-          </button>
-          <button
-            onClick={() => {
-              if (!requireCrudAccess("format data")) return;
-              setFormatScope(selectedIds.length > 0 ? "SELECTED" : "ALL");
-              setFormatModalOpen(true);
-            }}
-            disabled={!isCrudUnlocked}
-            className="px-3.5 py-2 rounded-xl bg-amber-500/90 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5"
-          >
-            <Wand2 className="w-4 h-4" /> Format Data
-          </button>
-          <button
-            onClick={() => setShowColsPanel((v) => !v)}
-            className="glass-blue px-3.5 py-2 rounded-xl text-blue-100 text-xs font-semibold inline-flex items-center gap-1.5"
-          >
-            <Columns className="w-4 h-4 text-orange-400" /> Kolom & Freeze
-          </button>
-          <label
-            className={`px-3.5 py-2 rounded-xl bg-blue-600/80 border border-blue-300/30 text-white text-xs font-semibold inline-flex items-center gap-1.5 ${
-              isCrudUnlocked ? "cursor-pointer hover:bg-blue-500" : "opacity-40 cursor-not-allowed"
-            }`}
-          >
-            <Upload className="w-4 h-4" />
-            {importing ? "Mapping..." : "Upload Excel"}
-            <input
-              type="file"
-              accept=".xlsx,.xls,.csv"
-              disabled={!isCrudUnlocked}
-              onChange={handleExcelUpload}
-              className="hidden"
-            />
-          </label>
+          {isCrudUnlocked && (
+            <>
+              <button
+                onClick={openCreate}
+                className="btn-orange-gloss px-3.5 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <Plus className="w-4 h-4" /> Tambah KPM
+              </button>
+              <button
+                onClick={handleDeduplicateNow}
+                className="px-3.5 py-2 rounded-xl bg-teal-600/85 hover:bg-teal-500 border border-teal-300/30 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <ShieldCheck className="w-4 h-4" /> Cek Anti-Ganda
+              </button>
+              <button
+                onClick={() => {
+                  setBulkScope(selectedIds.length > 0 ? "SELECTED" : "FILTERED");
+                  setBulkModalOpen(true);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-indigo-600/85 hover:bg-indigo-500 border border-indigo-300/30 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <Layers className="w-4 h-4" /> Edit Massal
+              </button>
+              <button
+                onClick={() => {
+                  setFormatScope(selectedIds.length > 0 ? "SELECTED" : "ALL");
+                  setFormatModalOpen(true);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-amber-500/90 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Wand2 className="w-4 h-4" /> Format Data
+              </button>
+              <button
+                onClick={() => setShowColsPanel((v) => !v)}
+                className="glass-blue px-3.5 py-2 rounded-xl text-blue-100 text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <Columns className="w-4 h-4 text-orange-400" /> Kolom & Freeze
+              </button>
+              <label className="px-3.5 py-2 rounded-xl bg-blue-600/80 hover:bg-blue-500 border border-blue-300/30 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                <Upload className="w-4 h-4" />
+                {importing ? "Mapping..." : "Upload Excel"}
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={handleExcelUpload}
+                  className="hidden"
+                />
+              </label>
+              <button
+                onClick={handleDeleteAll}
+                disabled={normalizedKpmList.length === 0}
+                className="px-3 py-2 rounded-xl bg-red-900/70 hover:bg-red-800 disabled:opacity-40 border border-red-400/30 text-red-100 text-xs font-semibold"
+              >
+                Hapus Semua
+              </button>
+            </>
+          )}
+
+          {/* Selalu tersedia di Mode View maupun Admin */}
           <button
             onClick={handleExportPDF}
             className="px-3 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1"
@@ -1942,49 +1986,38 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           >
             CSV
           </button>
-          <button
-            onClick={handleDeleteAll}
-            disabled={!isCrudUnlocked || normalizedKpmList.length === 0}
-            className="px-3 py-2 rounded-xl bg-red-900/70 hover:bg-red-800 disabled:opacity-40 border border-red-400/30 text-red-100 text-xs font-semibold"
-          >
-            Hapus Semua
-          </button>
         </div>
       </div>
 
-      {selectedIds.length > 0 && (
+      {/* Bar Ceklis Massal (Hanya saat Admin Aktif) */}
+      {isCrudUnlocked && selectedIds.length > 0 && (
         <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="font-semibold text-amber-200">{selectedIds.length} baris KPM diceklis</div>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              disabled={!isCrudUnlocked}
               onClick={() => {
-                if (!requireCrudAccess("edit baris terpilih")) return;
                 setBulkScope("SELECTED");
                 setBulkModalOpen(true);
               }}
-              className="px-3 py-1.5 rounded-lg bg-indigo-600 disabled:opacity-40 text-white font-semibold"
+              className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold"
             >
               Edit Baris Terpilih
             </button>
             <button
               type="button"
-              disabled={!isCrudUnlocked}
               onClick={() => {
-                if (!requireCrudAccess("format baris terpilih")) return;
                 setFormatScope("SELECTED");
                 setFormatModalOpen(true);
               }}
-              className="px-3 py-1.5 rounded-lg bg-amber-400 disabled:opacity-40 text-slate-950 font-bold"
+              className="px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold"
             >
               Format Baris Terpilih
             </button>
             <button
               type="button"
-              disabled={!isCrudUnlocked}
               onClick={handleDeleteSelected}
-              className="px-3 py-1.5 rounded-lg bg-red-600 disabled:opacity-40 text-white font-semibold"
+              className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-semibold"
             >
               Hapus Terpilih ({selectedIds.length})
             </button>
@@ -1999,21 +2032,18 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
       )}
 
-      {showColsPanel && (
+      {/* Panel Kelola Kolom & Freeze (Hanya saat Admin Aktif) */}
+      {isCrudUnlocked && showColsPanel && (
         <div className="glass-blue p-4 rounded-2xl space-y-4">
           <form onSubmit={addColumnToSystem} className="flex flex-col sm:flex-row gap-2">
             <input
               required
-              disabled={!isCrudUnlocked}
               value={newColName}
               onChange={(e) => setNewColName(e.target.value)}
               placeholder="Tambah header baru (Admin)..."
-              className="flex-1 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white disabled:opacity-50"
+              className="flex-1 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white"
             />
-            <button
-              disabled={!isCrudUnlocked}
-              className="btn-orange-gloss disabled:opacity-40 px-4 py-2 rounded-xl text-xs font-semibold text-white"
-            >
+            <button className="btn-orange-gloss px-4 py-2 rounded-xl text-xs font-semibold text-white">
               + Tambah Header
             </button>
           </form>
@@ -2034,16 +2064,12 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
               ))}
             </select>
             <input
-              disabled={!isCrudUnlocked}
               value={renameValue}
               onChange={(e) => setRenameValue(e.target.value)}
               placeholder="Nama header baru (Admin)..."
-              className="flex-1 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white disabled:opacity-50"
+              className="flex-1 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white"
             />
-            <button
-              disabled={!isCrudUnlocked}
-              className="px-4 py-2 rounded-xl bg-blue-600 disabled:opacity-40 text-xs font-semibold text-white"
-            >
+            <button className="px-4 py-2 rounded-xl bg-blue-600 text-xs font-semibold text-white">
               Simpan Edit Header
             </button>
           </form>
@@ -2051,7 +2077,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-blue-200">
               <span>
-                Urutan, Freeze & Hide Header (bebas tanpa Admin):{" "}
+                Urutan, Freeze & Hide Header:{" "}
                 <Pin className="w-3 h-3 inline text-amber-300" /> Freeze ·{" "}
                 <Eye className="w-3 h-3 inline text-sky-300" /> Hide/Show · &lt; &gt; Geser
               </span>
@@ -2144,10 +2170,9 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     </button>
                     <button
                       type="button"
-                      disabled={!isCrudUnlocked}
                       onClick={() => handleDeleteHeader(c)}
-                      className="text-red-300 hover:text-red-200 disabled:opacity-30"
-                      title={isCrudUnlocked ? `Hapus header ${c}` : "Hapus header butuh Admin"}
+                      className="text-red-300 hover:text-red-200"
+                      title={`Hapus header ${c}`}
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -2159,18 +2184,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
       )}
 
-      {errorMsg && (
-        <div className="p-3 rounded-xl bg-red-500/20 border border-red-300/40 text-red-100 text-xs flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0" /> {errorMsg}
-        </div>
-      )}
-
-      {statusMsg && (
-        <div className="p-3 rounded-xl bg-emerald-500/20 border border-emerald-300/40 text-emerald-100 text-xs flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0" /> {statusMsg}
-        </div>
-      )}
-
+      {/* Bar Pencarian, Filter, Sort & Pengaturan Tampilan 25/50/100 */}
       <div className="flex flex-col lg:flex-row gap-2">
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-blue-200/70 absolute left-3 top-2.5" />
@@ -2178,7 +2192,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Cari semua kolom (NO KK, NIK, NAMA, KABUPATEN, KECAMATAN, DESA/KELURAHAN)..."
-            className="w-full pl-9 pr-3 py-2 rounded-xl glass-blue text-xs text-white focus:outline-none focus:border-orange-400"
+            className="w-full pl-9 pr-3 py-2 rounded-xl glass-blue text-xs text-white focus:outline-none focus:border-cyan-400"
           />
         </div>
         <select
@@ -2232,6 +2246,25 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
             </option>
           ))}
         </select>
+        <div className="flex items-center gap-1 bg-[#0B2246] border border-cyan-400/25 rounded-xl p-1">
+          {PAGE_SIZE_OPTIONS.map((opt) => (
+            <button
+              key={String(opt)}
+              type="button"
+              onClick={() => {
+                setPageSize(opt);
+                localStorage.setItem("ebukbes_kpm_pagesize", String(opt));
+              }}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                pageSize === opt
+                  ? "bg-cyan-400 text-slate-950 shadow"
+                  : "text-blue-200 hover:bg-white/10"
+              }`}
+            >
+              {opt === "ALL" ? "Semua" : opt}
+            </button>
+          ))}
+        </div>
         {(search ||
           sortBy !== "DEFAULT" ||
           filterKab !== "SEMUA" ||
@@ -2247,33 +2280,39 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         )}
       </div>
 
-      <div className="glass-blue rounded-2xl overflow-hidden">
-        <div className="overflow-x-auto overflow-y-auto max-h-[68vh] touch-pan-x overscroll-x-contain">
+      {/* Tabel Scroll Vertikal & Horizontal dengan Freeze Kolom */}
+      <div className="glass-blue rounded-2xl overflow-hidden border border-cyan-400/20 shadow-2xl">
+        <div
+          ref={tableScrollRef}
+          className="overflow-auto h-[calc(100dvh-300px)] min-h-[420px] max-h-[75vh] touch-pan-x touch-pan-y overscroll-contain"
+        >
           <table className="w-full text-left text-xs border-collapse min-w-[680px]">
             <thead className="sticky top-0 z-20 bg-[#0A244D] text-orange-200 uppercase text-[10px] tracking-wider">
               <tr>
-                <th
-                  style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
-                  className="p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-30 bg-[#0A244D]"
-                >
-                  <button
-                    type="button"
-                    onClick={toggleSelectAllFiltered}
-                    className="text-orange-200 hover:text-white"
-                    title="Pilih semua hasil filter"
+                {isCrudUnlocked && (
+                  <th
+                    style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
+                    className="p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-30 bg-[#0A244D]"
                   >
-                    {allFilteredSelected ? (
-                      <CheckSquare className="w-4 h-4" />
-                    ) : (
-                      <Square className="w-4 h-4" />
-                    )}
-                  </button>
-                </th>
+                    <button
+                      type="button"
+                      onClick={toggleSelectAllFiltered}
+                      className="text-orange-200 hover:text-white"
+                      title="Pilih semua hasil filter"
+                    >
+                      {allFilteredSelected ? (
+                        <CheckSquare className="w-4 h-4" />
+                      ) : (
+                        <Square className="w-4 h-4" />
+                      )}
+                    </button>
+                  </th>
+                )}
                 <th
                   style={{
                     width: NO_COL_WIDTH,
                     minWidth: NO_COL_WIDTH,
-                    left: CHECKBOX_COL_WIDTH,
+                    left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0,
                   }}
                   className="p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-30 bg-[#0A244D]"
                 >
@@ -2281,13 +2320,13 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 </th>
                 {effectiveDisplayColumns.map((col) => {
                   const isSorted = sortBy === col;
-                  const isFrozen = effectiveFrozenSet.has(col);
+                  const isFrozen = frozenSet.has(col);
                   const colW = getResponsiveColWidth(col);
                   const origIdx = columns.indexOf(col);
                   return (
                     <th
                       key={col}
-                      draggable={!isCompactViewport}
+                      draggable={isCrudUnlocked && !isCompactViewport}
                       onDragStart={() => setDragCol(col)}
                       onDragOver={(e) => e.preventDefault()}
                       onDrop={() => handleDropColumn(col)}
@@ -2297,7 +2336,9 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                         ...(isFrozen ? { left: effectiveFrozenLeftMap[col] } : {}),
                       }}
                       className={`p-2.5 sm:p-3 border-b border-blue-300/20 whitespace-nowrap group ${
-                        !isCompactViewport ? "cursor-grab active:cursor-grabbing" : ""
+                        isCrudUnlocked && !isCompactViewport
+                          ? "cursor-grab active:cursor-grabbing"
+                          : ""
                       } ${
                         isFrozen
                           ? "sticky z-30 bg-[#0F2F63] border-r border-amber-400/35"
@@ -2332,46 +2373,46 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                             type="button"
                             onClick={() => toggleFreezeColumn(col)}
                             className={`p-0.5 rounded transition ${
-                              frozenSet.has(col)
+                              isFrozen
                                 ? "text-amber-300 hover:text-white"
                                 : "opacity-50 hover:opacity-100 text-blue-200"
                             }`}
-                            title={frozenSet.has(col) ? `Lepas Freeze ${col}` : `Freeze ${col}`}
+                            title={isFrozen ? `Lepas Freeze ${col}` : `Freeze ${col}`}
                           >
-                            {frozenSet.has(col) ? (
+                            {isFrozen ? (
                               <PinOff className="w-3 h-3" />
                             ) : (
                               <Pin className="w-3 h-3" />
                             )}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => toggleHideColumn(col)}
-                            className="p-0.5 rounded opacity-50 hover:opacity-100 text-sky-200"
-                            title={`Sembunyikan ${col}`}
-                          >
-                            <EyeOff className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={origIdx === 0}
-                            onClick={() => moveColumnOrder(col, -1)}
-                            className="opacity-60 hover:opacity-100 disabled:opacity-20 text-blue-200"
-                            title="Geser kiri"
-                          >
-                            <ChevronLeft className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={origIdx === columns.length - 1}
-                            onClick={() => moveColumnOrder(col, 1)}
-                            className="opacity-60 hover:opacity-100 disabled:opacity-20 text-blue-200"
-                            title="Geser kanan"
-                          >
-                            <ChevronRight className="w-3 h-3" />
-                          </button>
                           {isCrudUnlocked && (
                             <>
+                              <button
+                                type="button"
+                                onClick={() => toggleHideColumn(col)}
+                                className="p-0.5 rounded opacity-50 hover:opacity-100 text-sky-200"
+                                title={`Sembunyikan ${col}`}
+                              >
+                                <EyeOff className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={origIdx === 0}
+                                onClick={() => moveColumnOrder(col, -1)}
+                                className="opacity-60 hover:opacity-100 disabled:opacity-20 text-blue-200"
+                                title="Geser kiri"
+                              >
+                                <ChevronLeft className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={origIdx === columns.length - 1}
+                                onClick={() => moveColumnOrder(col, 1)}
+                                className="opacity-60 hover:opacity-100 disabled:opacity-20 text-blue-200"
+                                title="Geser kanan"
+                              >
+                                <ChevronRight className="w-3 h-3" />
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -2399,49 +2440,53 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     </th>
                   );
                 })}
-                <th
-                  className={`p-2.5 sm:p-3 border-b border-l border-blue-300/20 bg-[#0A244D] ${
-                    isCompactViewport ? "" : "sticky right-0 z-30"
-                  }`}
-                >
-                  AKSI
-                </th>
+                {isCrudUnlocked && (
+                  <th
+                    className={`p-2.5 sm:p-3 border-b border-l border-blue-300/20 bg-[#0A244D] ${
+                      isCompactViewport ? "" : "sticky right-0 z-30"
+                    }`}
+                  >
+                    AKSI
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-blue-200/10">
-              {filtered.map((row, idx) => {
-                const checked = selectedSet.has(String(row.id));
+              {paginatedRows.map((row, idx) => {
+                const checked = isCrudUnlocked && selectedSet.has(String(row.id));
                 const rowBg = checked ? "bg-[#2C2A18]" : "bg-[#091D3D]";
                 return (
                   <tr
                     key={row.id}
                     className={`transition ${checked ? "bg-amber-500/15" : "hover:bg-blue-500/15"}`}
                   >
-                    <td
-                      style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
-                      className={`p-2.5 sm:p-3 sticky z-10 border-r border-blue-300/10 ${rowBg}`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => toggleSelectRow(row.id)}
-                        className="text-blue-200 hover:text-amber-300"
+                    {isCrudUnlocked && (
+                      <td
+                        style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
+                        className={`p-2.5 sm:p-3 sticky z-10 border-r border-blue-300/10 ${rowBg}`}
                       >
-                        {checked ? (
-                          <CheckSquare className="w-4 h-4 text-amber-300" />
-                        ) : (
-                          <Square className="w-4 h-4" />
-                        )}
-                      </button>
-                    </td>
+                        <button
+                          type="button"
+                          onClick={() => toggleSelectRow(row.id)}
+                          className="text-blue-200 hover:text-amber-300"
+                        >
+                          {checked ? (
+                            <CheckSquare className="w-4 h-4 text-amber-300" />
+                          ) : (
+                            <Square className="w-4 h-4" />
+                          )}
+                        </button>
+                      </td>
+                    )}
                     <td
                       style={{
                         width: NO_COL_WIDTH,
                         minWidth: NO_COL_WIDTH,
-                        left: CHECKBOX_COL_WIDTH,
+                        left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0,
                       }}
                       className={`p-2.5 sm:p-3 sticky z-10 border-r border-blue-300/10 text-blue-200/70 ${rowBg}`}
                     >
-                      {idx + 1}
+                      {pageStartIdx + idx + 1}
                     </td>
                     {effectiveDisplayColumns.map((col) => {
                       const rawVal = getCellValue(row, col);
@@ -2454,7 +2499,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                           : cfg.type === "checkbox"
                           ? parseChecklistValues(rawVal).join(", ") || "-"
                           : String(rawVal);
-                      const isFrozen = effectiveFrozenSet.has(col);
+                      const isFrozen = frozenSet.has(col);
                       const colW = getResponsiveColWidth(col);
                       return (
                         <td
@@ -2480,36 +2525,37 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                         </td>
                       );
                     })}
-                    <td
-                      className={`p-2.5 sm:p-3 border-l border-blue-300/15 whitespace-nowrap ${rowBg} ${
-                        isCompactViewport ? "" : "sticky right-0 z-10"
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          onClick={() => openEdit(row)}
-                          className="p-1.5 rounded-lg bg-blue-500/30 hover:bg-blue-500/50 text-blue-100"
-                          title="Edit Data KPM (Langsung)"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={() => deleteRecord(row.id)}
-                          disabled={!isCrudUnlocked}
-                          className="p-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/35 disabled:opacity-35 text-orange-300"
-                          title={isCrudUnlocked ? "Hapus" : "Hapus terkunci (Admin 123456)"}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </td>
+                    {isCrudUnlocked && (
+                      <td
+                        className={`p-2.5 sm:p-3 border-l border-blue-300/15 whitespace-nowrap ${rowBg} ${
+                          isCompactViewport ? "" : "sticky right-0 z-10"
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => openEdit(row)}
+                            className="p-1.5 rounded-lg bg-blue-500/30 hover:bg-blue-500/50 text-blue-100"
+                            title="Edit Data KPM"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => deleteRecord(row.id)}
+                            className="p-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/35 text-orange-300"
+                            title="Hapus"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 );
               })}
-              {!loadingDb && filtered.length === 0 && (
+              {!loadingDb && paginatedRows.length === 0 && (
                 <tr>
                   <td
-                    colSpan={effectiveDisplayColumns.length + 3}
+                    colSpan={effectiveDisplayColumns.length + (isCrudUnlocked ? 3 : 1)}
                     className="p-6 text-center text-blue-200/70"
                   >
                     Belum ada data KPM. Buka gembok Admin (<b>123456</b>) lalu klik <b>Upload Excel</b> atau <b>Tambah KPM</b>.
@@ -2520,35 +2566,53 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           </table>
         </div>
 
-        {/* Bar Kolom Terkunci di Bawah khusus Mobile */}
-        {isCompactViewport && frozenColumns.length > 0 && (
-          <div className="px-3 py-2 bg-[#071936] border-t border-amber-400/30 flex items-center justify-between gap-2 text-[11px]">
-            <div className="flex items-center gap-1.5 flex-wrap text-amber-200">
-              <Pin className="w-3.5 h-3.5 shrink-0" />
-              <span className="font-semibold">Kolom dikunci (mode bawah):</span>
-              {mobileLockedPreview &&
-                frozenColumns.map((col) => (
-                  <span
-                    key={col}
-                    className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/30 text-amber-100"
-                  >
-                    {col}
-                  </span>
-                ))}
-            </div>
-            <button
-              type="button"
-              onClick={() => setMobileLockedPreview((v) => !v)}
-              className="text-sky-300 hover:underline shrink-0"
-            >
-              {mobileLockedPreview ? "Sembunyikan" : "Lihat"}
-            </button>
+        {/* Footer Paginasi (25 / 50 / 100 / Semua) */}
+        <div className="px-4 py-2.5 bg-[#071936] border-t border-cyan-400/20 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-200">
+          <div>
+            Menampilkan{" "}
+            <b className="text-white">
+              {filtered.length === 0
+                ? 0
+                : `${pageStartIdx + 1}–${
+                    pageSize === "ALL" ? filtered.length : Math.min(filtered.length, pageStartIdx + pageSize)
+                  }`}
+            </b>{" "}
+            dari <b className="text-cyan-300">{filtered.length}</b> data
           </div>
-        )}
+          {pageSize !== "ALL" && totalPages > 1 && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={currentPage <= 1}
+                onClick={() => {
+                  setCurrentPage((p) => Math.max(1, p - 1));
+                  tableScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 inline-flex items-center gap-1"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" /> Prev
+              </button>
+              <span className="px-2 font-semibold text-white tabular-nums">
+                {currentPage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={currentPage >= totalPages}
+                onClick={() => {
+                  setCurrentPage((p) => Math.min(totalPages, p + 1));
+                  tableScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 inline-flex items-center gap-1"
+              >
+                Next <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Modal Tambah / Edit Data + Panel Atur Tipe Field (Admin) */}
-      {modalOpen && (editingId || isCrudUnlocked) && (
+      {/* Modal Tambah / Edit Data + Panel Atur Tipe Field (Hanya saat Admin Aktif) */}
+      {modalOpen && isCrudUnlocked && (
         <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="glass-blue w-full max-w-4xl max-h-[88vh] overflow-y-auto rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
@@ -2556,24 +2620,22 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 {editingId ? "Edit Data KPM" : "Tambah Data KPM"}
               </h3>
               <div className="flex items-center gap-2">
-                {isCrudUnlocked && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      openFieldConfigFor(configTargetCol || effectiveDisplayColumns[0] || "STATUS")
-                    }
-                    className="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-semibold hover:bg-amber-500/30 inline-flex items-center gap-1.5"
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5" /> Atur Field (Admin)
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    openFieldConfigFor(configTargetCol || effectiveDisplayColumns[0] || "STATUS")
+                  }
+                  className="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-semibold hover:bg-amber-500/30 inline-flex items-center gap-1.5"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" /> Atur Field (Admin)
+                </button>
                 <button onClick={() => setModalOpen(false)} className="text-blue-200 hover:text-white">
                   <X className="w-5 h-5" />
                 </button>
               </div>
             </div>
 
-            {isCrudUnlocked && showFieldConfig && (
+            {showFieldConfig && (
               <form
                 onSubmit={handleSaveFieldConfig}
                 className="p-3.5 rounded-2xl bg-slate-950/85 border border-amber-400/35 space-y-3 text-xs"
@@ -2703,15 +2765,13 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                               : "Ketik Manual"}
                           </button>
                         )}
-                        {isCrudUnlocked && (
-                          <button
-                            type="button"
-                            onClick={() => openFieldConfigFor(col)}
-                            className="text-[10px] text-amber-300 hover:underline"
-                          >
-                            Atur
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => openFieldConfigFor(col)}
+                          className="text-[10px] text-amber-300 hover:underline"
+                        >
+                          Atur
+                        </button>
                       </div>
                     </div>
 
