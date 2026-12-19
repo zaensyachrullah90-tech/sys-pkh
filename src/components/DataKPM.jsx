@@ -91,7 +91,14 @@ const HEADER_ALIASES = {
     "nomor kartu keluarga",
   ],
   NIK: ["nik", "no nik", "nomor nik", "no_nik", "nik kpm"],
-  NAMA: ["nama", "nama kpm", "nama lengkap", "nama penerima", "kepala keluarga", "nama kepala keluarga"],
+  NAMA: [
+    "nama",
+    "nama kpm",
+    "nama lengkap",
+    "nama penerima",
+    "kepala keluarga",
+    "nama kepala keluarga",
+  ],
   KABUPATEN: ["kabupaten", "kab", "kab.", "kabupaten/kota", "kota", "daerah"],
   KECAMATAN: ["kecamatan", "kec", "kec.", "nama kecamatan"],
   "DESA/KELURAHAN": [
@@ -796,6 +803,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const [bulkScope, setBulkScope] = useState("SELECTED");
   const [bulkField, setBulkField] = useState("KECAMATAN");
   const [bulkValue, setBulkValue] = useState("");
+  const [bulkReplaceFrom, setBulkReplaceFrom] = useState("");
   const [bulkMode, setBulkMode] = useState("SET");
 
   const [formatModalOpen, setFormatModalOpen] = useState(false);
@@ -872,7 +880,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       setFormatModalOpen(false);
       setSelectedIds([]);
       pendingAdminActionRef.current = null;
-      pushToast("Mode View Aktif", "Aksi massal, hapus & kolom dikunci. Klik nama tetap bisa edit.", "info");
+      pushToast(
+        "Mode View Aktif",
+        "Aksi massal, hapus & kolom dikunci. Klik nama tetap bisa edit.",
+        "info"
+      );
       return;
     }
     pendingAdminActionRef.current = null;
@@ -1121,14 +1133,18 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const kabOptions = useMemo(() => {
     const s = new Set(
-      normalizedKpmList.map((r) => String(getCellValue(r, "KABUPATEN") || "").trim()).filter(Boolean)
+      normalizedKpmList
+        .map((r) => String(getCellValue(r, "KABUPATEN") || "").trim())
+        .filter(Boolean)
     );
     return ["SEMUA", ...Array.from(s).sort((a, b) => a.localeCompare(b, "id"))];
   }, [normalizedKpmList]);
 
   const kecOptions = useMemo(() => {
     const s = new Set(
-      normalizedKpmList.map((r) => String(getCellValue(r, "KECAMATAN") || "").trim()).filter(Boolean)
+      normalizedKpmList
+        .map((r) => String(getCellValue(r, "KECAMATAN") || "").trim())
+        .filter(Boolean)
     );
     return ["SEMUA", ...Array.from(s).sort((a, b) => a.localeCompare(b, "id"))];
   }, [normalizedKpmList]);
@@ -1193,38 +1209,36 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const toggleFreezeColumn = (col) => {
     const target = canonicalHeader(col);
     if (!target) return;
-    setFrozenColumns((prev) => {
-      const exists = prev.includes(target);
-      const next = exists ? prev.filter((c) => c !== target) : [...prev, target];
-      safeSetStorage("ebukbes_frozen_cols", JSON.stringify(next));
-      publishViewSettingsToFirebase({ frozenColumns: next });
-      pushToast(
-        exists ? "Freeze Dilepas" : "Kolom Dibekukan",
-        exists
-          ? `Freeze "${target}" dilepas (sinkron semua device).`
-          : `Kolom "${target}" dikunci di kiri (sinkron semua device).`,
-        "info"
-      );
-      return next;
-    });
+    const exists = frozenColumns.includes(target);
+    const next = exists
+      ? frozenColumns.filter((c) => c !== target)
+      : [...frozenColumns, target];
+    setFrozenColumns(next);
+    safeSetStorage("ebukbes_frozen_cols", JSON.stringify(next));
+    publishViewSettingsToFirebase({ frozenColumns: next });
+    pushToast(
+      exists ? "Freeze Dilepas" : "Kolom Dibekukan",
+      exists
+        ? `Freeze "${target}" dilepas (sinkron semua device).`
+        : `Kolom "${target}" dikunci di kiri (sinkron semua device).`,
+      "info"
+    );
   };
 
   const toggleHideColumn = (col) => {
     if (!requireCrudAccess("menyembunyikan header")) return;
     const target = canonicalHeader(col);
     if (!target) return;
-    setHiddenHeaders((prev) => {
-      const exists = prev.includes(target);
-      const next = exists ? prev.filter((c) => c !== target) : [...prev, target];
-      safeSetStorage("ebukbes_hidden_cols", JSON.stringify(next));
-      publishViewSettingsToFirebase({ hiddenHeaders: next });
-      pushToast(
-        exists ? "Header Ditampilkan" : "Header Disembunyikan",
-        exists ? `Header "${target}" dimunculkan.` : `Header "${target}" disembunyikan.`,
-        "info"
-      );
-      return next;
-    });
+    const exists = hiddenHeaders.includes(target);
+    const next = exists ? hiddenHeaders.filter((c) => c !== target) : [...hiddenHeaders, target];
+    setHiddenHeaders(next);
+    safeSetStorage("ebukbes_hidden_cols", JSON.stringify(next));
+    publishViewSettingsToFirebase({ hiddenHeaders: next });
+    pushToast(
+      exists ? "Header Ditampilkan" : "Header Disembunyikan",
+      exists ? `Header "${target}" dimunculkan.` : `Header "${target}" disembunyikan.`,
+      "info"
+    );
   };
 
   const moveColumnOrder = (col, delta) => {
@@ -1455,10 +1469,12 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const saveRecord = async (e) => {
     e.preventDefault();
+    const witaNow = getWitaNow();
     const candidate = smartNormalizeRow({
       ...formData,
+      UPDATE_WITA: formData.UPDATE_WITA || witaNow,
       id: editingId || "",
-      updatedAt: getWitaNow(),
+      updatedAt: witaNow,
     });
     const dedupKey = sanitizeFirebaseKey(buildDedupKey(candidate, Date.now()));
     const record = { ...candidate, id: dedupKey };
@@ -1478,7 +1494,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         "success"
       );
     } catch (err) {
-      pushToast("Sync Tertunda", `Tersimpan lokal, tapi gagal sync Firebase: ${err.message}`, "error");
+      pushToast(
+        "Sync Tertunda",
+        `Tersimpan lokal, tapi gagal sync Firebase: ${err.message}`,
+        "error"
+      );
     }
     setModalOpen(false);
   };
@@ -1494,7 +1514,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       await remove(ref(db, `kpm/${id}`));
       pushToast("Hapus Sukses", "Data KPM berhasil dihapus.", "success");
     } catch (err) {
-      pushToast("Sync Gagal", `Terhapus lokal, tapi gagal hapus di Firebase: ${err.message}`, "error");
+      pushToast(
+        "Sync Gagal",
+        `Terhapus lokal, tapi gagal hapus di Firebase: ${err.message}`,
+        "error"
+      );
     }
   };
 
@@ -1512,7 +1536,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       setSelectedIds([]);
       pushToast("Hapus Massal Sukses", `${targetSet.size} baris KPM dihapus.`, "success");
     } catch (err) {
-      pushToast("Sync Gagal", `Terhapus lokal, tapi gagal sync Firebase: ${err.message}`, "error");
+      pushToast(
+        "Sync Gagal",
+        `Terhapus lokal, tapi gagal sync Firebase: ${err.message}`,
+        "error"
+      );
     }
   };
 
@@ -1520,7 +1548,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     if (!requireCrudAccess("menghapus semua data")) return;
     if (normalizedKpmList.length === 0) return;
     const total = normalizedKpmList.length;
-    if (!window.confirm(`PERINGATAN: Hapus SEMUA (${total}) data KPM di lokal & Firebase?`)) return;
+    if (!window.confirm(`PERINGATAN: Hapus SEMUA (${total}) data KPM di lokal & Firebase?`))
+      return;
     const typed = window.prompt('Ketik "HAPUS SEMUA" untuk mengonfirmasi:');
     if (typed !== "HAPUS SEMUA") return;
 
@@ -1535,7 +1564,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       pushToast("Database Dikosongkan", `${total} baris KPM berhasil dihapus.`, "success");
     } catch (err) {
       clearedByUserRef.current = false;
-      pushToast("Sync Gagal", `Dikosongkan lokal, tapi gagal hapus di Firebase: ${err.message}`, "error");
+      pushToast(
+        "Sync Gagal",
+        `Dikosongkan lokal, tapi gagal hapus di Firebase: ${err.message}`,
+        "error"
+      );
     } finally {
       setBusySync(false);
     }
@@ -1582,7 +1615,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       await set(ref(db, "schema/kpmColumns"), nextExtra);
       pushToast("Header Ditambahkan", `Kolom "${key}" aktif & tersimpan.`, "success");
     } catch (err) {
-      pushToast("Sync Tertunda", `Kolom aktif lokal, tapi gagal sync Firebase: ${err.message}`, "error");
+      pushToast(
+        "Sync Tertunda",
+        `Kolom aktif lokal, tapi gagal sync Firebase: ${err.message}`,
+        "error"
+      );
     }
     setNewColName("");
   };
@@ -1660,7 +1697,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       if (sortBy === oldKey) setSortBy(newKey);
       pushToast("Header Diperbarui", `${oldKey} → ${newKey} tersimpan.`, "success");
     } catch (err) {
-      pushToast("Sync Tertunda", `Header diubah lokal, tapi gagal sync Firebase: ${err.message}`, "error");
+      pushToast(
+        "Sync Tertunda",
+        `Header diubah lokal, tapi gagal sync Firebase: ${err.message}`,
+        "error"
+      );
     }
   };
 
@@ -1743,6 +1784,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       return;
     }
 
+    const witaNow = getWitaNow();
     const targetIds = new Set(targetRows.map((r) => String(r.id)));
     const updatedRows = normalizedKpmList.map((row) => {
       if (!targetIds.has(String(row.id))) return row;
@@ -1751,8 +1793,17 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       if (bulkMode === "SET") nextVal = bulkValue;
       else if (bulkMode === "PREFIX") nextVal = `${bulkValue}${prevVal}`;
       else if (bulkMode === "SUFFIX") nextVal = `${prevVal}${bulkValue}`;
-      else if (bulkMode === "CLEAR") nextVal = "";
-      return smartNormalizeRow({ ...row, [bulkField]: nextVal, updatedAt: getWitaNow() });
+      else if (bulkMode === "REPLACE") {
+        nextVal = bulkReplaceFrom
+          ? prevVal.split(bulkReplaceFrom).join(bulkValue)
+          : prevVal;
+      } else if (bulkMode === "CLEAR") nextVal = "";
+      return smartNormalizeRow({
+        ...row,
+        [bulkField]: nextVal,
+        UPDATE_WITA: witaNow,
+        updatedAt: witaNow,
+      });
     });
 
     const { uniqueRows, duplicateIds } = deduplicateKpmRows(updatedRows);
@@ -1761,10 +1812,18 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
     try {
       await syncRowsToFirebase(uniqueRows, null, duplicateIds);
-      pushToast("Edit Massal Sukses", `${targetIds.size} baris "${bulkField}" diperbarui.`, "success");
+      pushToast(
+        "Edit Massal Sukses",
+        `${targetIds.size} baris "${bulkField}" diperbarui.`,
+        "success"
+      );
       setBulkModalOpen(false);
     } catch (err) {
-      pushToast("Sync Tertunda", `Perubahan tersimpan lokal, tapi gagal sync Firebase: ${err.message}`, "error");
+      pushToast(
+        "Sync Tertunda",
+        `Perubahan tersimpan lokal, tapi gagal sync Firebase: ${err.message}`,
+        "error"
+      );
     }
   };
 
@@ -1777,6 +1836,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       return;
     }
 
+    const witaNow = getWitaNow();
     const targetIds = new Set(targetRows.map((r) => String(r.id)));
     const allSystemHeaders = Array.from(
       new Set([
@@ -1799,7 +1859,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         if (col === "NIK" || col === "NO KK" || col === "NO REK" || col === "NIK PENGURUS PKH") {
           if (cleanDigitsId) val = val.replace(/\D+/g, "");
         } else if (col === "UPDATE_WITA") {
-          // pertahankan timestamp
+          val = witaNow;
         } else if (textCaseMode === "UPPER") val = val.toUpperCase();
         else if (textCaseMode === "TITLE") val = toTitleCase(val);
         else if (textCaseMode === "LOWER") val = val.toLowerCase();
@@ -1808,11 +1868,15 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
       if (presetKab.trim()) {
         next["KABUPATEN"] =
-          textCaseMode === "TITLE" ? toTitleCase(presetKab.trim()) : presetKab.trim().toUpperCase();
+          textCaseMode === "TITLE"
+            ? toTitleCase(presetKab.trim())
+            : presetKab.trim().toUpperCase();
       }
       if (presetKec.trim()) {
         next["KECAMATAN"] =
-          textCaseMode === "TITLE" ? toTitleCase(presetKec.trim()) : presetKec.trim().toUpperCase();
+          textCaseMode === "TITLE"
+            ? toTitleCase(presetKec.trim())
+            : presetKec.trim().toUpperCase();
       }
       if (presetDesa.trim()) {
         next["DESA/KELURAHAN"] =
@@ -1822,7 +1886,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       }
       if (presetStatus.trim()) next["STATUS"] = presetStatus.trim();
 
-      next.updatedAt = getWitaNow();
+      next["UPDATE_WITA"] = witaNow;
+      next.updatedAt = witaNow;
       return smartNormalizeRow(next);
     });
 
@@ -1847,7 +1912,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       );
       setFormatModalOpen(false);
     } catch (err) {
-      pushToast("Sync Tertunda", `Format tersimpan lokal, tapi gagal sync Firebase: ${err.message}`, "error");
+      pushToast(
+        "Sync Tertunda",
+        `Format tersimpan lokal, tapi gagal sync Firebase: ${err.message}`,
+        "error"
+      );
     }
   };
 
@@ -1929,16 +1998,18 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       try {
         await syncRowsToFirebase(uniqueRows, mergedExtra, duplicateIds);
         const addedInfo =
-          newlyAddedHeaders.length > 0
-            ? ` · Header baru: ${newlyAddedHeaders.join(", ")}`
-            : "";
+          newlyAddedHeaders.length > 0 ? ` · Header baru: ${newlyAddedHeaders.join(", ")}` : "";
         pushToast(
           "Import Excel Sukses",
           `${uniqueRows.length} data unik (${duplicateIds.length} duplikat dibersihkan)${addedInfo}.`,
           "success"
         );
       } catch (err) {
-        pushToast("Sync Tertunda", `Data terimpor lokal, tapi gagal sync Firebase: ${err.message}`, "error");
+        pushToast(
+          "Sync Tertunda",
+          `Data terimpor lokal, tapi gagal sync Firebase: ${err.message}`,
+          "error"
+        );
       }
     } catch (err) {
       pushToast("Gagal Impor", `Gagal impor: ${err.message}`, "error");
@@ -1952,7 +2023,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     const printCols = effectiveDisplayColumns.slice(0, 12);
     const win = window.open("", "_blank", "width=1200,height=800");
     if (!win) {
-      pushToast("Export Diblokir", "Pop-up diblokir browser. Izinkan pop-up untuk export PDF.", "error");
+      pushToast(
+        "Export Diblokir",
+        "Pop-up diblokir browser. Izinkan pop-up untuk export PDF.",
+        "error"
+      );
       return;
     }
 
@@ -2216,9 +2291,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                   : "bg-slate-900/90 text-amber-300 border-amber-400/45 hover:bg-slate-800 hover:scale-[1.02]"
               }`}
               title={
-                isCrudUnlocked
-                  ? "Klik untuk mengunci aksi Admin"
-                  : "Klik untuk membuka aksi Admin"
+                isCrudUnlocked ? "Klik untuk mengunci aksi Admin" : "Klik untuk membuka aksi Admin"
               }
             >
               {isCrudUnlocked ? (
@@ -2234,7 +2307,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           </h2>
           <p className="text-xs text-blue-200/80">
             {effectiveDisplayColumns.length} Tampil · {hiddenHeaders.length} Hidden ·{" "}
-            {frozenColumns.length} Freeze ({frozenColumns.join(", ") || "tidak ada"}) · Klik nama untuk edit langsung ·{" "}
+            {frozenColumns.length} Freeze ({frozenColumns.join(", ") || "tidak ada"}) · Klik nama
+            untuk edit langsung ·{" "}
             {isCrudUnlocked ? "Mode Admin Penuh" : "Aksi Massal & Hapus Terkunci"}
           </p>
         </div>
@@ -2440,7 +2514,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                       setHiddenHeaders([]);
                       safeRemoveStorage("ebukbes_hidden_cols");
                       publishViewSettingsToFirebase({ hiddenHeaders: [] });
-                      pushToast("Header Ditampilkan", "Semua header yang di-hide dimunculkan kembali.", "success");
+                      pushToast(
+                        "Header Ditampilkan",
+                        "Semua header yang di-hide dimunculkan kembali.",
+                        "success"
+                      );
                     }}
                     className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/30 text-sky-200 hover:bg-sky-500/30"
                   >
@@ -2490,7 +2568,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     <button
                       type="button"
                       onClick={() => toggleFreezeColumn(c)}
-                      className={isFrozen ? "text-amber-300 hover:text-white" : "text-slate-400 hover:text-amber-300"}
+                      className={
+                        isFrozen
+                          ? "text-amber-300 hover:text-white"
+                          : "text-slate-400 hover:text-amber-300"
+                      }
                       title={isFrozen ? `Lepas Freeze ${c}` : `Freeze ${c}`}
                     >
                       {isFrozen ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
@@ -2498,7 +2580,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     <button
                       type="button"
                       onClick={() => toggleHideColumn(c)}
-                      className={isHidden ? "text-sky-300 hover:text-white" : "text-slate-400 hover:text-sky-300"}
+                      className={
+                        isHidden
+                          ? "text-sky-300 hover:text-white"
+                          : "text-slate-400 hover:text-sky-300"
+                      }
                       title={isHidden ? `Munculkan ${c}` : `Sembunyikan ${c}`}
                     >
                       {isHidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
@@ -2636,10 +2722,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
       {/* Tabel */}
       <div className="glass-blue rounded-2xl border border-cyan-400/20 shadow-2xl">
-        <div
-          ref={tableScrollRef}
-          className="kpm-scroll-box w-full overflow-x-auto overflow-y-visible"
-        >
+        <div ref={tableScrollRef} className="kpm-scroll-box w-full overflow-x-auto overflow-y-visible">
           <table className="w-full text-left text-xs border-collapse min-w-[680px]">
             <thead className="bg-[#0A244D] text-orange-200 uppercase text-[10px] tracking-wider">
               <tr>
@@ -2870,11 +2953,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                                   checked ? "bg-[#2C2A18]" : "bg-[#0C254F]"
                                 }`
                               : ""
-                          } ${
-                            isEditableName
-                              ? "font-semibold text-white"
-                              : "text-blue-50/90"
-                          }`}
+                          } ${isEditableName ? "font-semibold text-white" : "text-blue-50/90"}`}
                         >
                           {isEditableName ? (
                             <button
@@ -2920,13 +2999,24 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                   </tr>
                 );
               })}
+              {loadingDb && paginatedRows.length === 0 && (
+                <tr>
+                  <td
+                    colSpan={effectiveDisplayColumns.length + (isCrudUnlocked ? 3 : 1)}
+                    className="p-6 text-center text-cyan-300"
+                  >
+                    Memuat data KPM dari Firebase...
+                  </td>
+                </tr>
+              )}
               {!loadingDb && paginatedRows.length === 0 && (
                 <tr>
                   <td
                     colSpan={effectiveDisplayColumns.length + (isCrudUnlocked ? 3 : 1)}
                     className="p-6 text-center text-blue-200/70"
                   >
-                    Belum ada data KPM. Buka Mode Admin (<b>{CRUD_UNLOCK_CODE}</b>) lalu klik <b>Upload Excel</b> atau <b>Tambah KPM</b>.
+                    Belum ada data KPM. Buka Mode Admin (<b>{CRUD_UNLOCK_CODE}</b>) lalu klik{" "}
+                    <b>Upload Excel</b> atau <b>Tambah KPM</b>.
                   </td>
                 </tr>
               )}
@@ -2942,7 +3032,9 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
               {filtered.length === 0
                 ? 0
                 : `${pageStartIdx + 1}–${
-                    pageSize === "ALL" ? filtered.length : Math.min(filtered.length, pageStartIdx + pageSize)
+                    pageSize === "ALL"
+                      ? filtered.length
+                      : Math.min(filtered.length, pageStartIdx + pageSize)
                   }`}
             </b>{" "}
             dari <b className="text-cyan-300">{filtered.length}</b> data
@@ -3061,7 +3153,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 {(configType === "select" || configType === "checkbox") && (
                   <div>
                     <label className="block text-[10px] text-amber-200 mb-1">
-                      Opsi {configType === "checkbox" ? "Ceklist" : "Dropdown"} (pisahkan dengan koma)
+                      Opsi {configType === "checkbox" ? "Ceklist" : "Dropdown"} (pisahkan dengan
+                      koma)
                     </label>
                     <input
                       value={configOptionsText}
@@ -3101,7 +3194,9 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 const cfg = fieldConfigs[col] || {};
                 const hasPreset = Array.isArray(DROPDOWN_PRESETS[col]);
                 const fieldType = cfg.type || (hasPreset ? "select" : "text");
-                const baseOpts = Array.isArray(cfg.options) ? cfg.options : DROPDOWN_PRESETS[col] || [];
+                const baseOpts = Array.isArray(cfg.options)
+                  ? cfg.options
+                  : DROPDOWN_PRESETS[col] || [];
                 const dynamicOpts =
                   col === "KABUPATEN"
                     ? kabOptions.filter((x) => x !== "SEMUA")
@@ -3115,7 +3210,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 const isStrict =
                   (fieldType === "select" || fieldType === "checkbox") && Boolean(cfg.strictSelect);
                 const allowManualToggle =
-                  (fieldType === "select" || fieldType === "checkbox") && (!isStrict || isCrudUnlocked);
+                  (fieldType === "select" || fieldType === "checkbox") &&
+                  (!isStrict || isCrudUnlocked);
                 const isCustomMode = allowManualToggle && Boolean(customSelectFields[col]);
                 const isOutside = currentVal !== "" && !options.includes(String(currentVal));
                 const checkedChecklist = parseChecklistValues(currentVal);
@@ -3306,10 +3402,22 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     <option value="SET">Timpa / Isi Nilai</option>
                     <option value="PREFIX">Tambah di Depan</option>
                     <option value="SUFFIX">Tambah di Belakang</option>
+                    <option value="REPLACE">Cari & Ganti</option>
                     <option value="CLEAR">Kosongkan</option>
                   </select>
                 </div>
               </div>
+              {bulkMode === "REPLACE" && (
+                <div>
+                  <label className="block text-[10px] text-orange-200 mb-1">Teks yang Dicari</label>
+                  <input
+                    value={bulkReplaceFrom}
+                    onChange={(e) => setBulkReplaceFrom(e.target.value)}
+                    placeholder="Contoh: KAB. TAPIN"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                  />
+                </div>
+              )}
               {bulkMode !== "CLEAR" && (
                 <div>
                   <label className="block text-[10px] text-orange-200 mb-1">Nilai Baru</label>
