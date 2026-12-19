@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { onAuthStateChanged, signOut } from "firebase/auth";
 import { ref, onValue } from "firebase/database";
 import { auth, db } from "./config/firebase";
@@ -31,6 +31,10 @@ const MENU = [
   { id: "kegiatan", label: "Kegiatan", icon: CalendarDays },
 ];
 
+const VALID_TABS = new Set(MENU.map((m) => m.id));
+const ACTIVE_TAB_KEY = "ebukbes_active_tab";
+const LEGACY_TAB_KEY = "ebukbes_kpm_active_tab";
+
 function readLocalArray(key) {
   try {
     const raw = JSON.parse(localStorage.getItem(key) || "[]");
@@ -40,10 +44,52 @@ function readLocalArray(key) {
   }
 }
 
+function getInitialTab() {
+  if (typeof window === "undefined") return "dashboard";
+
+  const hashTab = window.location.hash.replace(/^#/, "").trim().toLowerCase();
+  if (VALID_TABS.has(hashTab)) return hashTab;
+
+  try {
+    const saved =
+      localStorage.getItem(ACTIVE_TAB_KEY) ||
+      localStorage.getItem(LEGACY_TAB_KEY) ||
+      "dashboard";
+    const normalized = String(saved).trim().toLowerCase();
+    return VALID_TABS.has(normalized) ? normalized : "dashboard";
+  } catch {
+    return "dashboard";
+  }
+}
+
+function persistTabRoute(nextTab) {
+  if (!VALID_TABS.has(nextTab)) return;
+  try {
+    localStorage.setItem(ACTIVE_TAB_KEY, nextTab);
+    localStorage.setItem(LEGACY_TAB_KEY, nextTab);
+  } catch {
+    // abaikan error storage
+  }
+  if (typeof window !== "undefined") {
+    const targetHash = `#${nextTab}`;
+    if (window.location.hash !== targetHash) {
+      try {
+        window.history.replaceState(
+          { ...(window.history.state || {}), tab: nextTab },
+          "",
+          targetHash
+        );
+      } catch {
+        // abaikan jika dibatasi browser
+      }
+    }
+  }
+}
+
 export default function App() {
   const [user, setUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
-  const [tab, setTab] = useState("dashboard");
+  const [tab, setTabState] = useState(() => getInitialTab());
 
   const [kpmList, setKpmList] = useState(() => readLocalArray("ebukbes_kpm"));
   const [kpmExtraColumns, setKpmExtraColumns] = useState(() => readLocalArray("ebukbes_cols"));
@@ -55,11 +101,54 @@ export default function App() {
 
   const [artExtraColumns, setArtExtraColumns] = useState(() => readLocalArray("ebukbes_art_cols"));
   const [toast, setToast] = useState(null);
+  const toastTimerRef = useRef(null);
+
+  const setTab = useCallback((nextTab) => {
+    const normalized = String(nextTab || "").trim().toLowerCase();
+    if (!VALID_TABS.has(normalized)) return;
+    persistTabRoute(normalized);
+    setTabState(normalized);
+  }, []);
+
+  useEffect(() => {
+    persistTabRoute(tab);
+  }, [tab]);
+
+  useEffect(() => {
+    const syncFromRouteOrEvent = (event) => {
+      const fromEvent = String(event?.detail?.tab || "").trim().toLowerCase();
+      const fromHash =
+        typeof window !== "undefined"
+          ? window.location.hash.replace(/^#/, "").trim().toLowerCase()
+          : "";
+      const candidate = VALID_TABS.has(fromEvent) ? fromEvent : fromHash;
+      if (VALID_TABS.has(candidate)) {
+        persistTabRoute(candidate);
+        setTabState((prev) => (prev === candidate ? prev : candidate));
+      }
+    };
+
+    window.addEventListener("hashchange", syncFromRouteOrEvent);
+    window.addEventListener("popstate", syncFromRouteOrEvent);
+    window.addEventListener("ebukbes:tab-change", syncFromRouteOrEvent);
+    return () => {
+      window.removeEventListener("hashchange", syncFromRouteOrEvent);
+      window.removeEventListener("popstate", syncFromRouteOrEvent);
+      window.removeEventListener("ebukbes:tab-change", syncFromRouteOrEvent);
+    };
+  }, []);
 
   const notifySuccess = (title, message) => {
     setToast({ title, message });
-    setTimeout(() => setToast(null), 3500);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 3500);
   };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const handleLocalSync = (patch = {}) => {
     if (Array.isArray(patch.kpmList)) {
@@ -88,7 +177,7 @@ export default function App() {
     }
     if (Array.isArray(patch.geotagList)) {
       setGeotagList(patch.geotagList);
-      localStorage.setItem("ebukbes_geotags", JSON.stringify(patch.geotags || patch.geotagList));
+      localStorage.setItem("ebukbes_geotags", JSON.stringify(patch.geotagList));
     }
     if (Array.isArray(patch.kegiatanList)) {
       setKegiatanList(patch.kegiatanList);
@@ -187,7 +276,12 @@ export default function App() {
   // Pengurus terhubung ke KPM: menggabungkan data node `pengurus` + relasi KPM yang belum ada di `pengurus`
   const linkedPengurusList = useMemo(() => {
     const existingKeys = new Set(
-      pengurusList.map((p) => `${String(p.kpmId || "")}|${String(p.nik || "").toLowerCase()}|${String(p.nama || "").toLowerCase()}`)
+      pengurusList.map(
+        (p) =>
+          `${String(p.kpmId || "")}|${String(p.nik || "").toLowerCase()}|${String(
+            p.nama || ""
+          ).toLowerCase()}`
+      )
     );
 
     const normalizedPengurus = pengurusList.map((p) => {
@@ -322,3 +416,6 @@ export default function App() {
     </Layout>
   );
 }
+```[cite: 12]
+
+Satu hal kecil di `Layout.jsx`: pastikan tombol menu memanggil `setTab(item.id)` (bukan `window.location.reload()` atau `<a href="...">` yang me-reload halaman penuh), agar hash `#<id>` dan `localStorage` tetap mulus tanpa kedip.
