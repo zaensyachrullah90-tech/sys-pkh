@@ -661,7 +661,7 @@ function getColumnWidth(col) {
 export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, onNotify }) {
   const [isCrudUnlocked, setIsCrudUnlocked] = useState(false);
 
-  // Modal masuk Mode Admin dengan animasi + callback aksi tertunda (mis. klik nama langsung edit)
+  // Modal masuk Mode Admin (hanya untuk aksi berat/destruktif)
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [adminPinInput, setAdminPinInput] = useState("");
   const [adminShowPin, setAdminShowPin] = useState(false);
@@ -697,7 +697,26 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     const n = Number(saved);
     return [25, 50, 100].includes(n) ? n : 25;
   });
-  const [currentPage, setCurrentPage] = useState(1);
+  const [currentPage, setCurrentPage] = useState(() => {
+    const saved = Number(safeGetStorage("ebukbes_kpm_page", "1"));
+    return Number.isFinite(saved) && saved >= 1 ? saved : 1;
+  });
+
+  // Jaga posisi halaman/tab tetap di KPM saat refresh
+  useEffect(() => {
+    safeSetStorage("ebukbes_kpm_active_tab", "kpm");
+    if (typeof window !== "undefined" && window.location.hash !== "#kpm") {
+      try {
+        window.history.replaceState(null, "", "#kpm");
+      } catch {
+        // abaikan jika dibatasi browser
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    safeSetStorage("ebukbes_kpm_page", String(currentPage));
+  }, [currentPage]);
 
   const [search, setSearch] = useState("");
   const [filterDesa, setFilterDesa] = useState("SEMUA");
@@ -800,6 +819,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const remoteViewApplyRef = useRef(false);
   const viewSyncTimerRef = useRef(null);
   const lastViewTsRef = useRef(0);
+  const firstFilterMountRef = useRef(true);
 
   const pushToast = (title, message, variant = "success") => {
     const duration = 5000;
@@ -848,12 +868,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       setIsCrudUnlocked(false);
       setShowFieldConfig(false);
       setShowColsPanel(false);
-      setModalOpen(false);
       setBulkModalOpen(false);
       setFormatModalOpen(false);
       setSelectedIds([]);
       pendingAdminActionRef.current = null;
-      pushToast("Mode View Aktif", "Header hanya bisa urut & bekukan (freeze).", "info");
+      pushToast("Mode View Aktif", "Aksi massal, hapus & kolom dikunci. Klik nama tetap bisa edit.", "info");
       return;
     }
     pendingAdminActionRef.current = null;
@@ -871,7 +890,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       setAdminErrorText("");
       pushToast(
         "Admin Terbuka",
-        "Klik nama untuk edit, ceklis, tambah, hapus & import aktif.",
+        "Ceklis, tambah, edit massal, format, kolom & hapus aktif.",
         "success"
       );
       const cb = pendingAdminActionRef.current;
@@ -886,7 +905,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     }
   };
 
-  // Sinkronisasi pengaturan tampilan lintas device via Firebase RTDB
   const publishViewSettingsToFirebase = (override = {}) => {
     if (remoteViewApplyRef.current) return;
     const nowTs = Date.now();
@@ -1125,7 +1143,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   }, [normalizedKpmList]);
 
   const openFieldConfigFor = (col) => {
-    if (!requireCrudAccess("mengatur field")) return;
     const target = canonicalHeader(col);
     const existing = fieldConfigs[target] || {};
     const defaultOpts = DROPDOWN_PRESETS[target] || [];
@@ -1140,8 +1157,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const handleSaveFieldConfig = (e) => {
     e.preventDefault();
-    if (!requireCrudAccess("menyimpan konfigurasi field")) return;
-
     const target = canonicalHeader(configTargetCol);
     if (!target) return;
 
@@ -1326,6 +1341,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   }, [filtered.length, pageSize]);
 
   useEffect(() => {
+    if (firstFilterMountRef.current) {
+      firstFilterMountRef.current = false;
+      return;
+    }
     setCurrentPage(1);
   }, [search, filterKab, filterKec, filterDesa, sortBy, sortDir, pageSize]);
 
@@ -1422,9 +1441,9 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     setModalOpen(true);
   };
 
+  // Klik nama langsung buka form edit / input field kosong tanpa login Admin
   const openEdit = (row) => {
     if (!row) return;
-    if (!requireCrudAccess("mengedit data KPM", () => openEdit(row))) return;
     setEditingId(row.id);
     const copy = {};
     columns.forEach((c) => (copy[c] = getCellValue(row, c) ?? ""));
@@ -1436,8 +1455,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const saveRecord = async (e) => {
     e.preventDefault();
-    if (!requireCrudAccess(editingId ? "mengedit data KPM" : "menambah data KPM")) return;
-
     const candidate = smartNormalizeRow({
       ...formData,
       id: editingId || "",
@@ -1995,7 +2012,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const pageStartIdx = pageSize === "ALL" ? 0 : (currentPage - 1) * pageSize;
 
   return (
-    <div className="space-y-4">
+    <div id="kpm" className="space-y-4">
       <style>{`
         @keyframes toast3dIn {
           0% { opacity: 0; transform: translate3d(28px, -18px, -48px) rotateX(14deg) scale(0.92); }
@@ -2041,7 +2058,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         }
       `}</style>
 
-      {/* Modal Masuk Mode Admin (Animasi Modern) */}
+      {/* Modal Masuk Mode Admin (Untuk aksi massal, hapus, kolom & import) */}
       {adminModalOpen && (
         <div className="fixed inset-0 z-[130] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4">
           <div
@@ -2059,7 +2076,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     Masuk Mode Admin
                   </h3>
                   <p className="text-[11px] text-blue-200/80">
-                    Klik nama untuk edit, ceklis, CRUD & import
+                    Buka ceklis, tambah, edit massal, kolom & hapus
                   </p>
                 </div>
               </div>
@@ -2131,7 +2148,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
       )}
 
-      {/* Toast & Notifikasi 3D Modern (z-index tertinggi agar selalu terlihat) */}
+      {/* Toast & Notifikasi 3D Modern */}
       {toasts.length > 0 && (
         <div
           role="status"
@@ -2200,8 +2217,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
               }`}
               title={
                 isCrudUnlocked
-                  ? "Klik untuk mengunci Admin (kembali ke View)"
-                  : "Klik untuk masuk Mode Admin"
+                  ? "Klik untuk mengunci aksi Admin"
+                  : "Klik untuk membuka aksi Admin"
               }
             >
               {isCrudUnlocked ? (
@@ -2217,8 +2234,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           </h2>
           <p className="text-xs text-blue-200/80">
             {effectiveDisplayColumns.length} Tampil · {hiddenHeaders.length} Hidden ·{" "}
-            {frozenColumns.length} Freeze ({frozenColumns.join(", ") || "tidak ada"}) · Klik nama untuk edit ·{" "}
-            {isCrudUnlocked ? "Mode Admin Penuh" : "Mode View (Urut, Freeze & Export)"}
+            {frozenColumns.length} Freeze ({frozenColumns.join(", ") || "tidak ada"}) · Klik nama untuk edit langsung ·{" "}
+            {isCrudUnlocked ? "Mode Admin Penuh" : "Aksi Massal & Hapus Terkunci"}
           </p>
         </div>
 
@@ -2317,7 +2334,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
       </div>
 
-      {/* Bar Ceklis Massal (Hanya saat Admin Aktif) */}
+      {/* Bar Ceklis Massal */}
       {isCrudUnlocked && selectedIds.length > 0 && (
         <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="font-semibold text-amber-200">{selectedIds.length} baris KPM diceklis</div>
@@ -2360,7 +2377,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
       )}
 
-      {/* Panel Kelola Kolom & Freeze (Hanya saat Admin Aktif) */}
+      {/* Panel Kelola Kolom & Freeze */}
       {isCrudUnlocked && showColsPanel && (
         <div className="glass-blue p-4 rounded-2xl space-y-4">
           <form onSubmit={addColumnToSystem} className="flex flex-col sm:flex-row gap-2">
@@ -2617,7 +2634,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         )}
       </div>
 
-      {/* Tabel: scroll vertikal selalu bebas di halaman (terutama mobile), geser horizontal di wrapper */}
+      {/* Tabel */}
       <div className="glass-blue rounded-2xl border border-cyan-400/20 shadow-2xl">
         <div
           ref={tableScrollRef}
@@ -2864,7 +2881,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                               type="button"
                               onClick={() => openEdit(row)}
                               className="text-left font-semibold text-white hover:text-amber-300 underline decoration-amber-400/40 underline-offset-4 transition"
-                              title="Klik nama untuk mengedit data KPM"
+                              title="Klik nama untuk edit / isi data KPM"
                             >
                               {displayVal}
                             </button>
@@ -2962,13 +2979,13 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
       </div>
 
-      {/* Modal Tambah / Edit Data + Panel Atur Tipe Field (Hanya saat Admin Aktif) */}
-      {modalOpen && isCrudUnlocked && (
+      {/* Modal Edit / Input Field Kosong (Tanpa perlu login Admin) */}
+      {modalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="glass-blue w-full max-w-4xl max-h-[88vh] overflow-y-auto rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-base font-bold text-white">
-                {editingId ? "Edit Data KPM" : "Tambah Data KPM"}
+                {editingId ? "Edit / Lengkapi Data KPM" : "Tambah Data KPM"}
               </h3>
               <div className="flex items-center gap-2">
                 <button
@@ -2978,7 +2995,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                   }
                   className="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-semibold hover:bg-amber-500/30 inline-flex items-center gap-1.5"
                 >
-                  <SlidersHorizontal className="w-3.5 h-3.5" /> Atur Field (Admin)
+                  <SlidersHorizontal className="w-3.5 h-3.5" /> Atur Field
                 </button>
                 <button
                   type="button"
@@ -3210,6 +3227,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                             : "text"
                         }
                         value={currentVal}
+                        placeholder={currentVal === "" ? "Kosong — klik untuk isi" : undefined}
                         onChange={(e) => setFormData({ ...formData, [col]: e.target.value })}
                         className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white focus:outline-none focus:border-orange-400"
                       />
