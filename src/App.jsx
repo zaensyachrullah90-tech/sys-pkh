@@ -351,11 +351,11 @@ export default function App() {
   }
 
   if (!user) {
-    return <Login onLoginSuccess={setUser} />;
+    return <Login onLoginSuccess="{setUser}"/>;
   }
 
   return (
-    <Layout menu={MENU} tab={tab} setTab={setTab} user={user} onLogout={() => signOut(auth)}>
+    <Layout menu="{MENU}" onLogout="{()" setTab="{setTab}" tab="{tab}" user="{user}"> signOut(auth)}>
       {toast && (
         <div className="fixed bottom-4 right-4 z-50 rounded-xl bg-emerald-600/95 text-white px-4 py-2.5 text-xs shadow-lg">
           <div className="font-bold">{toast.title}</div>
@@ -363,79 +363,29 @@ export default function App() {
         </div>
       )}
       {tab === "dashboard" && (
-        <Dashboard
-          kpmList={enrichedKpmList}
-          anggotaList={linkedAnggotaList}
-          pengurusList={linkedPengurusList}
-          graduasiList={graduasiSummary.list}
-          graduasiSummary={graduasiSummary}
-          berkasList={berkasList}
-          geotagList={geotagList}
-          kegiatanList={kegiatanList}
-        />
+        <Dashboard anggotaList="{linkedAnggotaList}" berkasList="{berkasList}" geotagList="{geotagList}" graduasiList="{graduasiSummary.list}" graduasiSummary="{graduasiSummary}" kegiatanList="{kegiatanList}" kpmList="{enrichedKpmList}" pengurusList="{linkedPengurusList}"/>
       )}
       {tab === "kpm" && (
-        <DataKPM
-          kpmList={enrichedKpmList}
-          extraColumns={kpmExtraColumns}
-          onNotify={notifySuccess}
-          onLocalSync={handleLocalSync}
-        />
+        <DataKPM extraColumns="{kpmExtraColumns}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
       )}
       {tab === "art" && (
-        <AnggotaKeluarga
-          kpmList={enrichedKpmList}
-          anggotaList={linkedAnggotaList}
-          extraColumns={artExtraColumns}
-          onNotify={notifySuccess}
-          onLocalSync={handleLocalSync}
-        />
+        <AnggotaKeluarga anggotaList="{linkedAnggotaList}" extraColumns="{artExtraColumns}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
       )}
       {tab === "pengurus" && (
-        <PengurusBantuan
-          pengurusList={linkedPengurusList}
-          kpmList={enrichedKpmList}
-          anggotaList={linkedAnggotaList}
-          onNotify={notifySuccess}
-          onLocalSync={handleLocalSync}
-        />
+        <PengurusBantuan anggotaList="{linkedAnggotaList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}" pengurusList="{linkedPengurusList}"/>
       )}
       {tab === "graduasi" && (
-        <Graduasi
-          kpmList={enrichedKpmList}
-          graduasiList={graduasiSummary.list}
-          extraColumns={kpmExtraColumns}
-          onNotify={notifySuccess}
-          onLocalSync={handleLocalSync}
-        />
+        <Graduasi extraColumns="{kpmExtraColumns}" graduasiList="{graduasiSummary.list}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
       )}
       {tab === "berkas" && (
-        <BerkasDrive
-          kpmList={enrichedKpmList}
-          berkasList={berkasList}
-          onNotify={notifySuccess}
-          onLocalSync={handleLocalSync}
-        />
+        <BerkasDrive berkasList="{berkasList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
       )}
       {tab === "geotag" && (
-        <Geotagging
-          kpmList={enrichedKpmList}
-          geotagList={geotagList}
-          onNotify={notifySuccess}
-          onLocalSync={handleLocalSync}
-        />
+        <Geotagging geotagList="{geotagList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
       )}
       {tab === "kegiatan" && (
-        <Kegiatan
-          kegiatanList={kegiatanList}
-          kpmList={enrichedKpmList}
-          onNotify={notifySuccess}
-          onLocalSync={handleLocalSync}
-        />
+        <Kegiatan kegiatanList="{kegiatanList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
       )}
     </Layout>
   );
 }
-```[cite: 7, 8, 9]
-
-Catatan kompatibilitas: di `Dashboard.jsx`, kalau Anda memakai versi `Dashboard.jsx` sebelumnya, prop `graduasiSummary` opsional—`graduasiList` sudah cukup untuk menghitung PPSE, Mandiri, Alami, dan Lainnya[cite: 8].
