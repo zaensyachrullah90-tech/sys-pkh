@@ -191,6 +191,33 @@ const SYSTEM_META_KEYS = new Set([
 const HIDDEN_DISPLAY_HEADERS = new Set(["NO", "ID", "UPDATEDAT", "CREATEDAT"]);
 const CRUD_UNLOCK_CODE = "123456";
 const PAGE_SIZE_OPTIONS = [25, 50, 100, "ALL"];
+const CHECKBOX_COL_WIDTH = 44;
+const NO_COL_WIDTH = 52;
+
+function safeGetStorage(key, fallback = null) {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : v;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeSetStorage(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // abaikan error kuota/storage
+  }
+}
+
+function safeRemoveStorage(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // abaikan error storage
+  }
+}
 
 function encodeFbKey(rawKey) {
   return String(rawKey ?? "")
@@ -630,9 +657,6 @@ function getColumnWidth(col) {
   return 140;
 }
 
-const CHECKBOX_COL_WIDTH = 44;
-const NO_COL_WIDTH = 52;
-
 export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, onNotify }) {
   const [isCrudUnlocked, setIsCrudUnlocked] = useState(false);
 
@@ -659,14 +683,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const isCompactViewport = viewport.width < 768;
 
   const [pageSize, setPageSize] = useState(() => {
-    try {
-      const saved = localStorage.getItem("ebukbes_kpm_pagesize");
-      if (saved === "ALL") return "ALL";
-      const n = Number(saved);
-      return [25, 50, 100].includes(n) ? n : 25;
-    } catch {
-      return 25;
-    }
+    const saved = safeGetStorage("ebukbes_kpm_pagesize", "25");
+    if (saved === "ALL") return "ALL";
+    const n = Number(saved);
+    return [25, 50, 100].includes(n) ? n : 25;
   });
   const [currentPage, setCurrentPage] = useState(1);
 
@@ -688,7 +708,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const [customColumnOrder, setCustomColumnOrder] = useState(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem("ebukbes_col_order") || "[]");
+      const saved = JSON.parse(safeGetStorage("ebukbes_col_order", "[]"));
       return Array.isArray(saved) ? saved.map(canonicalHeader).filter(Boolean) : [];
     } catch {
       return [];
@@ -697,7 +717,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const [frozenColumns, setFrozenColumns] = useState(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem("ebukbes_frozen_cols") || "null");
+      const saved = JSON.parse(safeGetStorage("ebukbes_frozen_cols", "null"));
       if (Array.isArray(saved) && saved.length > 0) {
         return saved.map(canonicalHeader).filter(Boolean);
       }
@@ -709,7 +729,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const [hiddenHeaders, setHiddenHeaders] = useState(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem("ebukbes_hidden_cols") || "[]");
+      const saved = JSON.parse(safeGetStorage("ebukbes_hidden_cols", "[]"));
       return Array.isArray(saved) ? saved.map(canonicalHeader).filter(Boolean) : [];
     } catch {
       return [];
@@ -718,7 +738,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const [deletedHeaders, setDeletedHeaders] = useState(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem("ebukbes_deleted_cols") || "[]");
+      const saved = JSON.parse(safeGetStorage("ebukbes_deleted_cols", "[]"));
       return Array.isArray(saved) ? saved : [];
     } catch {
       return [];
@@ -727,7 +747,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const [fieldConfigs, setFieldConfigs] = useState(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem("ebukbes_field_configs") || "{}");
+      const saved = JSON.parse(safeGetStorage("ebukbes_field_configs", "{}"));
       return saved && typeof saved === "object" ? saved : {};
     } catch {
       return {};
@@ -799,7 +819,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     if (isCrudUnlocked) return true;
     pushToast(
       "Mode View (Terkunci)",
-      `Klik ikon gembok Admin (123456) untuk ${actionLabel}.`,
+      `Klik ikon gembok Admin (${CRUD_UNLOCK_CODE}) untuk ${actionLabel}.`,
       "error"
     );
     return false;
@@ -845,14 +865,14 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
         if (rawList.length === 0 && clearedByUserRef.current) {
           clearedByUserRef.current = false;
-          localStorage.setItem("ebukbes_kpm", JSON.stringify([]));
+          safeSetStorage("ebukbes_kpm", JSON.stringify([]));
           onLocalSync?.({ kpmList: [] });
           setLoadingDb(false);
           return;
         }
 
         const { uniqueRows } = deduplicateKpmRows(rawList);
-        localStorage.setItem("ebukbes_kpm", JSON.stringify(uniqueRows));
+        safeSetStorage("ebukbes_kpm", JSON.stringify(uniqueRows));
         onLocalSync?.({ kpmList: uniqueRows });
         setLoadingDb(false);
       },
@@ -874,7 +894,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 .filter((c) => c && !HIDDEN_DISPLAY_HEADERS.has(c))
             )
           );
-          localStorage.setItem("ebukbes_cols", JSON.stringify(mappedCols));
+          safeSetStorage("ebukbes_cols", JSON.stringify(mappedCols));
           onLocalSync?.({ extraColumns: mappedCols });
         }
       },
@@ -1025,7 +1045,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     };
 
     setFieldConfigs(nextConfigs);
-    localStorage.setItem("ebukbes_field_configs", JSON.stringify(nextConfigs));
+    safeSetStorage("ebukbes_field_configs", JSON.stringify(nextConfigs));
     setCustomSelectFields((prev) => ({ ...prev, [target]: false }));
     pushToast(
       "Aturan Field Tersimpan",
@@ -1040,7 +1060,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     setFrozenColumns((prev) => {
       const exists = prev.includes(target);
       const next = exists ? prev.filter((c) => c !== target) : [...prev, target];
-      localStorage.setItem("ebukbes_frozen_cols", JSON.stringify(next));
+      safeSetStorage("ebukbes_frozen_cols", JSON.stringify(next));
       pushToast(
         exists ? "Freeze Dilepas" : "Kolom Dibekukan",
         exists ? `Freeze "${target}" dilepas.` : `Kolom "${target}" dikunci di kiri.`,
@@ -1057,7 +1077,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     setHiddenHeaders((prev) => {
       const exists = prev.includes(target);
       const next = exists ? prev.filter((c) => c !== target) : [...prev, target];
-      localStorage.setItem("ebukbes_hidden_cols", JSON.stringify(next));
+      safeSetStorage("ebukbes_hidden_cols", JSON.stringify(next));
       pushToast(
         exists ? "Header Ditampilkan" : "Header Disembunyikan",
         exists ? `Header "${target}" dimunculkan.` : `Header "${target}" disembunyikan.`,
@@ -1076,7 +1096,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     const [picked] = next.splice(idx, 1);
     next.splice(targetIdx, 0, picked);
     setCustomColumnOrder(next);
-    localStorage.setItem("ebukbes_col_order", JSON.stringify(next));
+    safeSetStorage("ebukbes_col_order", JSON.stringify(next));
     pushToast("Urutan Diperbarui", `Header "${col}" digeser ke posisi ${targetIdx + 1}.`, "info");
   };
 
@@ -1095,14 +1115,14 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     const [picked] = next.splice(fromIdx, 1);
     next.splice(toIdx, 0, picked);
     setCustomColumnOrder(next);
-    localStorage.setItem("ebukbes_col_order", JSON.stringify(next));
+    safeSetStorage("ebukbes_col_order", JSON.stringify(next));
     pushToast("Urutan Diperbarui", `Header "${dragCol}" dipindahkan ke "${targetCol}".`, "info");
     setDragCol(null);
   };
 
   const resetColumnOrder = () => {
     setCustomColumnOrder([]);
-    localStorage.removeItem("ebukbes_col_order");
+    safeRemoveStorage("ebukbes_col_order");
     pushToast("Urutan Direset", "Urutan header dikembalikan ke default.", "info");
   };
 
@@ -1301,7 +1321,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     const withoutOld = normalizedKpmList.filter((k) => k.id !== editingId && k.id !== dedupKey);
     const nextList = [...withoutOld, record];
 
-    localStorage.setItem("ebukbes_kpm", JSON.stringify(nextList));
+    safeSetStorage("ebukbes_kpm", JSON.stringify(nextList));
     onLocalSync?.({ kpmList: nextList });
 
     try {
@@ -1321,7 +1341,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     if (!requireCrudAccess("menghapus data KPM")) return;
     if (!window.confirm("Hapus baris KPM ini?")) return;
     const nextList = normalizedKpmList.filter((k) => k.id !== id);
-    localStorage.setItem("ebukbes_kpm", JSON.stringify(nextList));
+    safeSetStorage("ebukbes_kpm", JSON.stringify(nextList));
     onLocalSync?.({ kpmList: nextList });
     setSelectedIds((prev) => prev.filter((x) => x !== String(id)));
     try {
@@ -1338,7 +1358,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     if (!window.confirm(`Hapus ${selectedIds.length} data KPM yang diceklis?`)) return;
     const targetSet = new Set(selectedIds.map(String));
     const nextList = normalizedKpmList.filter((k) => !targetSet.has(String(k.id)));
-    localStorage.setItem("ebukbes_kpm", JSON.stringify(nextList));
+    safeSetStorage("ebukbes_kpm", JSON.stringify(nextList));
     onLocalSync?.({ kpmList: nextList });
 
     try {
@@ -1359,7 +1379,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     if (typed !== "HAPUS SEMUA") return;
 
     clearedByUserRef.current = true;
-    localStorage.setItem("ebukbes_kpm", JSON.stringify([]));
+    safeSetStorage("ebukbes_kpm", JSON.stringify([]));
     onLocalSync?.({ kpmList: [] });
     setSelectedIds([]);
 
@@ -1382,7 +1402,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     uniqueRows.forEach((r) => {
       noPatch[`kpm/${r.id}/${encodeFbKey("NO")}`] = null;
     });
-    localStorage.setItem("ebukbes_kpm", JSON.stringify(uniqueRows));
+    safeSetStorage("ebukbes_kpm", JSON.stringify(uniqueRows));
     onLocalSync?.({ kpmList: uniqueRows });
     try {
       await syncRowsToFirebase(uniqueRows, null, duplicateIds, noPatch);
@@ -1404,12 +1424,12 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
     const nextDeleted = deletedHeaders.filter((h) => canonicalHeader(h) !== key);
     setDeletedHeaders(nextDeleted);
-    localStorage.setItem("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
+    safeSetStorage("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
 
     const nextExtra = Array.from(
       new Set([...columns.filter((c) => !BASE_KPM_COLUMNS.includes(c)), key])
     );
-    localStorage.setItem("ebukbes_cols", JSON.stringify(nextExtra));
+    safeSetStorage("ebukbes_cols", JSON.stringify(nextExtra));
     onLocalSync?.({ extraColumns: nextExtra });
     try {
       await set(ref(db, "schema/kpmColumns"), nextExtra);
@@ -1443,25 +1463,25 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       new Set([...deletedHeaders.filter((h) => canonicalHeader(h) !== newKey), oldKey])
     );
     setDeletedHeaders(nextDeleted);
-    localStorage.setItem("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
+    safeSetStorage("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
 
     const nextOrder = customColumnOrder.map((c) => (c === oldKey ? newKey : c));
     setCustomColumnOrder(nextOrder);
-    localStorage.setItem("ebukbes_col_order", JSON.stringify(nextOrder));
+    safeSetStorage("ebukbes_col_order", JSON.stringify(nextOrder));
 
     const nextFrozen = frozenColumns.map((c) => (c === oldKey ? newKey : c));
     setFrozenColumns(nextFrozen);
-    localStorage.setItem("ebukbes_frozen_cols", JSON.stringify(nextFrozen));
+    safeSetStorage("ebukbes_frozen_cols", JSON.stringify(nextFrozen));
 
     const nextHidden = hiddenHeaders.map((c) => (c === oldKey ? newKey : c));
     setHiddenHeaders(nextHidden);
-    localStorage.setItem("ebukbes_hidden_cols", JSON.stringify(nextHidden));
+    safeSetStorage("ebukbes_hidden_cols", JSON.stringify(nextHidden));
 
     if (fieldConfigs[oldKey]) {
       const nextCfg = { ...fieldConfigs, [newKey]: fieldConfigs[oldKey] };
       delete nextCfg[oldKey];
       setFieldConfigs(nextCfg);
-      localStorage.setItem("ebukbes_field_configs", JSON.stringify(nextCfg));
+      safeSetStorage("ebukbes_field_configs", JSON.stringify(nextCfg));
     }
 
     const nextExtra = Array.from(
@@ -1473,8 +1493,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       )
     );
 
-    localStorage.setItem("ebukbes_kpm", JSON.stringify(nextList));
-    localStorage.setItem("ebukbes_cols", JSON.stringify(nextExtra));
+    safeSetStorage("ebukbes_kpm", JSON.stringify(nextList));
+    safeSetStorage("ebukbes_cols", JSON.stringify(nextExtra));
     onLocalSync?.({ kpmList: nextList, extraColumns: nextExtra });
 
     try {
@@ -1496,25 +1516,25 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
     const nextDeleted = Array.from(new Set([...deletedHeaders, target]));
     setDeletedHeaders(nextDeleted);
-    localStorage.setItem("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
+    safeSetStorage("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
 
     const nextOrder = customColumnOrder.filter((c) => c !== target);
     setCustomColumnOrder(nextOrder);
-    localStorage.setItem("ebukbes_col_order", JSON.stringify(nextOrder));
+    safeSetStorage("ebukbes_col_order", JSON.stringify(nextOrder));
 
     const nextFrozen = frozenColumns.filter((c) => c !== target);
     setFrozenColumns(nextFrozen);
-    localStorage.setItem("ebukbes_frozen_cols", JSON.stringify(nextFrozen));
+    safeSetStorage("ebukbes_frozen_cols", JSON.stringify(nextFrozen));
 
     const nextHidden = hiddenHeaders.filter((c) => c !== target);
     setHiddenHeaders(nextHidden);
-    localStorage.setItem("ebukbes_hidden_cols", JSON.stringify(nextHidden));
+    safeSetStorage("ebukbes_hidden_cols", JSON.stringify(nextHidden));
 
     if (fieldConfigs[target]) {
       const nextCfg = { ...fieldConfigs };
       delete nextCfg[target];
       setFieldConfigs(nextCfg);
-      localStorage.setItem("ebukbes_field_configs", JSON.stringify(nextCfg));
+      safeSetStorage("ebukbes_field_configs", JSON.stringify(nextCfg));
     }
 
     const deleteFieldPatch = {};
@@ -1526,8 +1546,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     });
 
     const nextExtra = columns.filter((c) => !BASE_KPM_COLUMNS.includes(c) && c !== target);
-    localStorage.setItem("ebukbes_kpm", JSON.stringify(nextList));
-    localStorage.setItem("ebukbes_cols", JSON.stringify(nextExtra));
+    safeSetStorage("ebukbes_kpm", JSON.stringify(nextList));
+    safeSetStorage("ebukbes_cols", JSON.stringify(nextExtra));
     onLocalSync?.({ kpmList: nextList, extraColumns: nextExtra });
 
     if (sortBy === target) {
@@ -1571,7 +1591,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     });
 
     const { uniqueRows, duplicateIds } = deduplicateKpmRows(updatedRows);
-    localStorage.setItem("ebukbes_kpm", JSON.stringify(uniqueRows));
+    safeSetStorage("ebukbes_kpm", JSON.stringify(uniqueRows));
     onLocalSync?.({ kpmList: uniqueRows });
 
     try {
@@ -1649,8 +1669,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       ])
     );
 
-    localStorage.setItem("ebukbes_kpm", JSON.stringify(uniqueRows));
-    localStorage.setItem("ebukbes_cols", JSON.stringify(nextExtra));
+    safeSetStorage("ebukbes_kpm", JSON.stringify(uniqueRows));
+    safeSetStorage("ebukbes_cols", JSON.stringify(nextExtra));
     onLocalSync?.({ kpmList: uniqueRows, extraColumns: nextExtra });
 
     try {
@@ -1717,7 +1737,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         const uploadedSet = new Set(uploadedHeaders);
         const nextDeleted = deletedHeaders.filter((h) => !uploadedSet.has(canonicalHeader(h)));
         setDeletedHeaders(nextDeleted);
-        localStorage.setItem("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
+        safeSetStorage("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
       }
 
       const mergedExtra = Array.from(
@@ -1730,10 +1750,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
       const alignedOrder = Array.from(new Set([...PREFERRED_ORDER, ...uploadedHeaders]));
       setCustomColumnOrder(alignedOrder);
-      localStorage.setItem("ebukbes_col_order", JSON.stringify(alignedOrder));
+      safeSetStorage("ebukbes_col_order", JSON.stringify(alignedOrder));
 
-      localStorage.setItem("ebukbes_kpm", JSON.stringify(uniqueRows));
-      localStorage.setItem("ebukbes_cols", JSON.stringify(mergedExtra));
+      safeSetStorage("ebukbes_kpm", JSON.stringify(uniqueRows));
+      safeSetStorage("ebukbes_cols", JSON.stringify(mergedExtra));
       onLocalSync?.({ kpmList: uniqueRows, extraColumns: mergedExtra });
 
       try {
@@ -1866,6 +1886,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
               </div>
               <button
                 type="button"
+                aria-label="Tutup notifikasi"
                 onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
                 className="opacity-70 hover:opacity-100"
               >
@@ -1894,7 +1915,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
               title={
                 isCrudUnlocked
                   ? "Klik untuk mengunci Admin (kembali ke View)"
-                  : "Klik untuk masuk Admin (kode 123456)"
+                  : `Klik untuk masuk Admin (kode ${CRUD_UNLOCK_CODE})`
               }
             >
               {isCrudUnlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
@@ -1915,18 +1936,21 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           {isCrudUnlocked && (
             <>
               <button
+                type="button"
                 onClick={openCreate}
                 className="btn-orange-gloss px-3.5 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5"
               >
                 <Plus className="w-4 h-4" /> Tambah KPM
               </button>
               <button
+                type="button"
                 onClick={handleDeduplicateNow}
                 className="px-3.5 py-2 rounded-xl bg-teal-600/85 hover:bg-teal-500 border border-teal-300/30 text-white text-xs font-semibold inline-flex items-center gap-1.5"
               >
                 <ShieldCheck className="w-4 h-4" /> Cek Anti-Ganda
               </button>
               <button
+                type="button"
                 onClick={() => {
                   setBulkScope(selectedIds.length > 0 ? "SELECTED" : "FILTERED");
                   setBulkModalOpen(true);
@@ -1936,6 +1960,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 <Layers className="w-4 h-4" /> Edit Massal
               </button>
               <button
+                type="button"
                 onClick={() => {
                   setFormatScope(selectedIds.length > 0 ? "SELECTED" : "ALL");
                   setFormatModalOpen(true);
@@ -1945,6 +1970,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 <Wand2 className="w-4 h-4" /> Format Data
               </button>
               <button
+                type="button"
                 onClick={() => setShowColsPanel((v) => !v)}
                 className="glass-blue px-3.5 py-2 rounded-xl text-blue-100 text-xs font-semibold inline-flex items-center gap-1.5"
               >
@@ -1961,6 +1987,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 />
               </label>
               <button
+                type="button"
                 onClick={handleDeleteAll}
                 disabled={normalizedKpmList.length === 0}
                 className="px-3 py-2 rounded-xl bg-red-900/70 hover:bg-red-800 disabled:opacity-40 border border-red-400/30 text-red-100 text-xs font-semibold"
@@ -1972,12 +1999,14 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
           {/* Selalu tersedia di Mode View maupun Admin */}
           <button
+            type="button"
             onClick={handleExportPDF}
             className="px-3 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1"
           >
             <Printer className="w-3.5 h-3.5" /> PDF
           </button>
           <button
+            type="button"
             onClick={() => {
               exportRowsToExcel(filtered, effectiveDisplayColumns);
               pushToast("Export XLSX", `${filtered.length} baris diekspor ke Excel.`, "success");
@@ -1987,6 +2016,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
             <Download className="w-3.5 h-3.5" /> XLSX
           </button>
           <button
+            type="button"
             onClick={() => {
               exportRowsToCSV(filtered, effectiveDisplayColumns);
               pushToast("Export CSV", `${filtered.length} baris diekspor ke CSV.`, "success");
@@ -2052,7 +2082,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
               placeholder="Tambah header baru (Admin)..."
               className="flex-1 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white"
             />
-            <button className="btn-orange-gloss px-4 py-2 rounded-xl text-xs font-semibold text-white">
+            <button
+              type="submit"
+              className="btn-orange-gloss px-4 py-2 rounded-xl text-xs font-semibold text-white"
+            >
               + Tambah Header
             </button>
           </form>
@@ -2078,7 +2111,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
               placeholder="Nama header baru (Admin)..."
               className="flex-1 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white"
             />
-            <button className="px-4 py-2 rounded-xl bg-blue-600 text-xs font-semibold text-white">
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl bg-blue-600 text-xs font-semibold text-white"
+            >
               Simpan Edit Header
             </button>
           </form>
@@ -2096,7 +2132,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     type="button"
                     onClick={() => {
                       setHiddenHeaders([]);
-                      localStorage.removeItem("ebukbes_hidden_cols");
+                      safeRemoveStorage("ebukbes_hidden_cols");
                       pushToast("Header Ditampilkan", "Semua header yang di-hide dimunculkan kembali.", "success");
                     }}
                     className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/30 text-sky-200 hover:bg-sky-500/30"
@@ -2109,7 +2145,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     type="button"
                     onClick={() => {
                       setFrozenColumns([]);
-                      localStorage.removeItem("ebukbes_frozen_cols");
+                      safeRemoveStorage("ebukbes_frozen_cols");
                       pushToast("Freeze Dilepas", "Semua Freeze kolom dilepas.", "info");
                     }}
                     className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/30 text-amber-200 hover:bg-amber-500/30"
@@ -2262,7 +2298,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
               type="button"
               onClick={() => {
                 setPageSize(opt);
-                localStorage.setItem("ebukbes_kpm_pagesize", String(opt));
+                safeSetStorage("ebukbes_kpm_pagesize", String(opt));
               }}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
                 pageSize === opt
@@ -2305,7 +2341,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 {isCrudUnlocked && (
                   <th
                     style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
-                    className="p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-40 bg-[#0A244D]"
+                    className="p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-50 bg-[#0A244D]"
                   >
                     <button
                       type="button"
@@ -2327,7 +2363,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     minWidth: NO_COL_WIDTH,
                     left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0,
                   }}
-                  className="p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-40 bg-[#0A244D]"
+                  className="p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-50 bg-[#0A244D]"
                 >
                   NO
                 </th>
@@ -2354,7 +2390,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                           : ""
                       } ${
                         isFrozen
-                          ? "sticky z-40 bg-[#0F2F63] border-r border-amber-400/45 shadow-[2px_0_8px_rgba(2,6,23,0.55)]"
+                          ? "sticky z-50 bg-[#0F2F63] border-r border-amber-400/45 shadow-[2px_0_8px_rgba(2,6,23,0.55)]"
                           : "bg-[#0A244D]"
                       }`}
                     >
@@ -2457,7 +2493,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 {isCrudUnlocked && (
                   <th
                     className={`p-2.5 sm:p-3 border-b border-l border-blue-300/20 bg-[#0A244D] ${
-                      isCompactViewport ? "" : "sticky right-0 z-40"
+                      isCompactViewport ? "" : "sticky right-0 z-50"
                     }`}
                   >
                     AKSI
@@ -2525,7 +2561,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                           }}
                           className={`p-2.5 sm:p-3 whitespace-nowrap ${
                             isFrozen
-                              ? `sticky z-20 border-r border-amber-400/35 shadow-[2px_0_8px_rgba(2,6,23,0.5)] ${
+                              ? `sticky z-30 border-r border-amber-400/35 shadow-[2px_0_8px_rgba(2,6,23,0.5)] ${
                                   checked ? "bg-[#2C2A18]" : "bg-[#0C254F]"
                                 }`
                               : ""
@@ -2542,11 +2578,12 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     {isCrudUnlocked && (
                       <td
                         className={`p-2.5 sm:p-3 border-l border-blue-300/15 whitespace-nowrap ${rowBg} ${
-                          isCompactViewport ? "" : "sticky right-0 z-20"
+                          isCompactViewport ? "" : "sticky right-0 z-30"
                         }`}
                       >
                         <div className="flex items-center gap-1.5">
                           <button
+                            type="button"
                             onClick={() => openEdit(row)}
                             className="p-1.5 rounded-lg bg-blue-500/30 hover:bg-blue-500/50 text-blue-100"
                             title="Edit Data KPM"
@@ -2554,6 +2591,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => deleteRecord(row.id)}
                             className="p-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/35 text-orange-300"
                             title="Hapus"
@@ -2572,7 +2610,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     colSpan={effectiveDisplayColumns.length + (isCrudUnlocked ? 3 : 1)}
                     className="p-6 text-center text-blue-200/70"
                   >
-                    Belum ada data KPM. Buka gembok Admin (<b>123456</b>) lalu klik <b>Upload Excel</b> atau <b>Tambah KPM</b>.
+                    Belum ada data KPM. Buka gembok Admin (<b>{CRUD_UNLOCK_CODE}</b>) lalu klik <b>Upload Excel</b> atau <b>Tambah KPM</b>.
                   </td>
                 </tr>
               )}
@@ -2643,7 +2681,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" /> Atur Field (Admin)
                 </button>
-                <button onClick={() => setModalOpen(false)} className="text-blue-200 hover:text-white">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="text-blue-200 hover:text-white"
+                >
                   <X className="w-5 h-5" />
                 </button>
               </div>
@@ -2725,7 +2767,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                   >
                     Tutup
                   </button>
-                  <button className="px-3.5 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold">
+                  <button
+                    type="submit"
+                    className="px-3.5 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold"
+                  >
                     Simpan Aturan Field
                   </button>
                 </div>
@@ -2881,7 +2926,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 >
                   Batal
                 </button>
-                <button className="btn-orange-gloss px-5 py-2 rounded-xl text-xs font-semibold text-white">
+                <button
+                  type="submit"
+                  className="btn-orange-gloss px-5 py-2 rounded-xl text-xs font-semibold text-white"
+                >
                   Simpan Data
                 </button>
               </div>
@@ -2895,7 +2943,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           <div className="glass-blue w-full max-w-lg rounded-2xl p-5 space-y-4">
             <div className="flex justify-between items-center">
               <h3 className="text-base font-bold text-white">Edit Massal Kolom KPM</h3>
-              <button onClick={() => setBulkModalOpen(false)} className="text-blue-200 hover:text-white">
+              <button
+                type="button"
+                onClick={() => setBulkModalOpen(false)}
+                className="text-blue-200 hover:text-white"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -2960,7 +3012,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 >
                   Batal
                 </button>
-                <button className="btn-orange-gloss px-4 py-2 rounded-xl font-semibold text-white">
+                <button
+                  type="submit"
+                  className="btn-orange-gloss px-4 py-2 rounded-xl font-semibold text-white"
+                >
                   Terapkan Edit Massal
                 </button>
               </div>
@@ -2974,7 +3029,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           <div className="glass-blue w-full max-w-xl rounded-2xl p-5 space-y-4">
             <div className="flex justify-between items-center">
               <h3 className="text-base font-bold text-white">Format Keseluruhan Data KPM</h3>
-              <button onClick={() => setFormatModalOpen(false)} className="text-blue-200 hover:text-white">
+              <button
+                type="button"
+                onClick={() => setFormatModalOpen(false)}
+                className="text-blue-200 hover:text-white"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -3081,7 +3140,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 >
                   Batal
                 </button>
-                <button className="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 font-bold">
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 font-bold"
+                >
                   Jalankan Format Data
                 </button>
               </div>
