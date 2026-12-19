@@ -2328,13 +2328,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       {/* Tabel: di mobile scroll vertikal halaman tetap bebas, horizontal geser di dalam box; di desktop scroll 2 arah */}
       <div className="glass-blue rounded-2xl overflow-hidden border border-cyan-400/20 shadow-2xl">
         <div
-          ref={tableScrollRef}
-          className={`kpm-scroll-box w-full ${
-            isCompactViewport
-              ? "overflow-x-auto overflow-y-visible touch-pan-x touch-pan-y"
-              : "overflow-auto max-h-[72dvh] touch-pan-x touch-pan-y"
-          }`}
-        >
+  ref={tableScrollRef}
+  className="kpm-scroll-box w-full overflow-x-auto overflow-y-auto max-h-[62dvh] md:max-h-[72dvh] overscroll-contain touch-pan-x touch-pan-y"
+>
+
           <table className="w-full text-left text-xs border-collapse min-w-[680px]">
             <thead className="sticky top-0 z-30 bg-[#0A244D] text-orange-200 uppercase text-[10px] tracking-wider">
               <tr>
