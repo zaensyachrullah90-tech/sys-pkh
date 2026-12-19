@@ -631,7 +631,7 @@ function getColumnWidth(col) {
 }
 
 const CHECKBOX_COL_WIDTH = 44;
-const NO_COL_WIDTH = 56;
+const NO_COL_WIDTH = 52;
 
 export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, onNotify }) {
   const [isCrudUnlocked, setIsCrudUnlocked] = useState(false);
@@ -698,11 +698,13 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const [frozenColumns, setFrozenColumns] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem("ebukbes_frozen_cols") || "null");
-      if (Array.isArray(saved)) return saved.map(canonicalHeader).filter(Boolean);
+      if (Array.isArray(saved) && saved.length > 0) {
+        return saved.map(canonicalHeader).filter(Boolean);
+      }
     } catch {
       // abaikan
     }
-    return ["NO KK", "NIK", "NAMA"];
+    return ["NAMA"];
   });
 
   const [hiddenHeaders, setHiddenHeaders] = useState(() => {
@@ -809,7 +811,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       setShowFieldConfig(false);
       setShowColsPanel(false);
       setSelectedIds([]);
-      pushToast("Mode View Aktif", "Admin dikunci. Hanya view, cari, freeze & export.", "info");
+      pushToast("Mode View Aktif", "Header hanya bisa urut & bekukan (freeze).", "info");
       return;
     }
     const input = window.prompt("Masukkan kode akses Admin (6 digit):");
@@ -932,12 +934,12 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const getResponsiveColWidth = (col) => {
     const base = getColumnWidth(col);
-    if (isMobilePortrait) return Math.min(base, 138);
-    if (isMobileLandscape) return Math.min(base, 160);
+    if (isMobilePortrait) return Math.min(base, 148);
+    if (isMobileLandscape) return Math.min(base, 165);
     return base;
   };
 
-  // Freeze aktif di desktop & mobile agar NO KK / NIK / NAMA tetap menempel saat geser kanan
+  // Kolom yang di-freeze selalu ditaruh di depan agar menempel saat geser kanan di mobile maupun desktop
   const effectiveDisplayColumns = useMemo(() => {
     const visible = columns.filter((c) => !hiddenHeadersSet.has(c));
     const frozen = visible.filter((c) => frozenSet.has(c));
@@ -1040,8 +1042,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       const next = exists ? prev.filter((c) => c !== target) : [...prev, target];
       localStorage.setItem("ebukbes_frozen_cols", JSON.stringify(next));
       pushToast(
-        exists ? "Freeze Dilepas" : "Kolom Di-Freeze",
-        exists ? `Freeze "${target}" dilepas.` : `Kolom "${target}" dibekukan.`,
+        exists ? "Freeze Dilepas" : "Kolom Dibekukan",
+        exists ? `Freeze "${target}" dilepas.` : `Kolom "${target}" dikunci di kiri.`,
         "info"
       );
       return next;
@@ -1049,6 +1051,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   };
 
   const toggleHideColumn = (col) => {
+    if (!requireCrudAccess("menyembunyikan header")) return;
     const target = canonicalHeader(col);
     if (!target) return;
     setHiddenHeaders((prev) => {
@@ -1065,6 +1068,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   };
 
   const moveColumnOrder = (col, delta) => {
+    if (!requireCrudAccess("menggeser header")) return;
     const idx = columns.indexOf(col);
     const targetIdx = idx + delta;
     if (idx < 0 || targetIdx < 0 || targetIdx >= columns.length) return;
@@ -1077,7 +1081,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   };
 
   const handleDropColumn = (targetCol) => {
-    if (!dragCol || dragCol === targetCol) {
+    if (!isCrudUnlocked || !dragCol || dragCol === targetCol) {
       setDragCol(null);
       return;
     }
@@ -1828,6 +1832,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           animation: toast3dIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
           box-shadow: 0 20px 45px -12px rgba(2, 6, 23, 0.85), 0 0 0 1px rgba(255,255,255,0.08) inset, 0 8px 0 -4px rgba(15, 23, 42, 0.7);
         }
+        .kpm-scroll-box {
+          -webkit-overflow-scrolling: touch;
+          overscroll-behavior-x: contain;
+          overscroll-behavior-y: auto;
+        }
       `}</style>
 
       {/* Toast & Notifikasi 3D Modern */}
@@ -1898,7 +1907,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           <p className="text-xs text-blue-200/80">
             {effectiveDisplayColumns.length} Tampil · {hiddenHeaders.length} Hidden ·{" "}
             {frozenColumns.length} Freeze ({frozenColumns.join(", ") || "tidak ada"}) ·{" "}
-            {isCrudUnlocked ? "Mode Admin Penuh" : "Mode View (Cari, Freeze & Export)"}
+            {isCrudUnlocked ? "Mode Admin Penuh" : "Mode View (Urut, Freeze & Export)"}
           </p>
         </div>
 
@@ -2280,19 +2289,23 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         )}
       </div>
 
-      {/* Tabel Scroll Vertikal & Horizontal dengan Freeze Kolom */}
+      {/* Tabel: di mobile scroll vertikal halaman tetap bebas, horizontal geser di dalam box; di desktop scroll 2 arah */}
       <div className="glass-blue rounded-2xl overflow-hidden border border-cyan-400/20 shadow-2xl">
         <div
           ref={tableScrollRef}
-          className="overflow-auto h-[calc(100dvh-300px)] min-h-[420px] max-h-[75vh] touch-pan-x touch-pan-y overscroll-contain"
+          className={`kpm-scroll-box w-full ${
+            isCompactViewport
+              ? "overflow-x-auto overflow-y-visible touch-pan-x touch-pan-y"
+              : "overflow-auto max-h-[72dvh] touch-pan-x touch-pan-y"
+          }`}
         >
           <table className="w-full text-left text-xs border-collapse min-w-[680px]">
-            <thead className="sticky top-0 z-20 bg-[#0A244D] text-orange-200 uppercase text-[10px] tracking-wider">
+            <thead className="sticky top-0 z-30 bg-[#0A244D] text-orange-200 uppercase text-[10px] tracking-wider">
               <tr>
                 {isCrudUnlocked && (
                   <th
                     style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
-                    className="p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-30 bg-[#0A244D]"
+                    className="p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-40 bg-[#0A244D]"
                   >
                     <button
                       type="button"
@@ -2314,7 +2327,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     minWidth: NO_COL_WIDTH,
                     left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0,
                   }}
-                  className="p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-30 bg-[#0A244D]"
+                  className="p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-40 bg-[#0A244D]"
                 >
                   NO
                 </th>
@@ -2341,7 +2354,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                           : ""
                       } ${
                         isFrozen
-                          ? "sticky z-30 bg-[#0F2F63] border-r border-amber-400/35"
+                          ? "sticky z-40 bg-[#0F2F63] border-r border-amber-400/45 shadow-[2px_0_8px_rgba(2,6,23,0.55)]"
                           : "bg-[#0A244D]"
                       }`}
                     >
@@ -2368,6 +2381,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                           )}
                         </button>
 
+                        {/* Di luar Admin: hanya Urut (di atas) & Bekukan/Freeze */}
                         <div className="inline-flex items-center gap-0.5 shrink-0">
                           <button
                             type="button"
@@ -2375,9 +2389,9 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                             className={`p-0.5 rounded transition ${
                               isFrozen
                                 ? "text-amber-300 hover:text-white"
-                                : "opacity-50 hover:opacity-100 text-blue-200"
+                                : "opacity-65 hover:opacity-100 text-blue-200"
                             }`}
-                            title={isFrozen ? `Lepas Freeze ${col}` : `Freeze ${col}`}
+                            title={isFrozen ? `Lepas Freeze ${col}` : `Bekukan ${col}`}
                           >
                             {isFrozen ? (
                               <PinOff className="w-3 h-3" />
@@ -2443,7 +2457,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 {isCrudUnlocked && (
                   <th
                     className={`p-2.5 sm:p-3 border-b border-l border-blue-300/20 bg-[#0A244D] ${
-                      isCompactViewport ? "" : "sticky right-0 z-30"
+                      isCompactViewport ? "" : "sticky right-0 z-40"
                     }`}
                   >
                     AKSI
@@ -2463,7 +2477,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     {isCrudUnlocked && (
                       <td
                         style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
-                        className={`p-2.5 sm:p-3 sticky z-10 border-r border-blue-300/10 ${rowBg}`}
+                        className={`p-2.5 sm:p-3 sticky z-20 border-r border-blue-300/10 ${rowBg}`}
                       >
                         <button
                           type="button"
@@ -2484,7 +2498,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                         minWidth: NO_COL_WIDTH,
                         left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0,
                       }}
-                      className={`p-2.5 sm:p-3 sticky z-10 border-r border-blue-300/10 text-blue-200/70 ${rowBg}`}
+                      className={`p-2.5 sm:p-3 sticky z-20 border-r border-blue-300/10 text-blue-200/70 ${rowBg}`}
                     >
                       {pageStartIdx + idx + 1}
                     </td>
@@ -2511,7 +2525,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                           }}
                           className={`p-2.5 sm:p-3 whitespace-nowrap ${
                             isFrozen
-                              ? `sticky z-10 border-r border-amber-400/25 ${
+                              ? `sticky z-20 border-r border-amber-400/35 shadow-[2px_0_8px_rgba(2,6,23,0.5)] ${
                                   checked ? "bg-[#2C2A18]" : "bg-[#0C254F]"
                                 }`
                               : ""
@@ -2528,7 +2542,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     {isCrudUnlocked && (
                       <td
                         className={`p-2.5 sm:p-3 border-l border-blue-300/15 whitespace-nowrap ${rowBg} ${
-                          isCompactViewport ? "" : "sticky right-0 z-10"
+                          isCompactViewport ? "" : "sticky right-0 z-20"
                         }`}
                       >
                         <div className="flex items-center gap-1.5">
@@ -2586,7 +2600,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 disabled={currentPage <= 1}
                 onClick={() => {
                   setCurrentPage((p) => Math.max(1, p - 1));
-                  tableScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                  tableScrollRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
                 }}
                 className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 inline-flex items-center gap-1"
               >
@@ -2600,7 +2614,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 disabled={currentPage >= totalPages}
                 onClick={() => {
                   setCurrentPage((p) => Math.min(totalPages, p + 1));
-                  tableScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                  tableScrollRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
                 }}
                 className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 inline-flex items-center gap-1"
               >
