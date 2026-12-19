@@ -114,13 +114,27 @@ export default function App() {
   const [tab, setTabState] = useState(() => getInitialTab());
 
   const [kpmList, setKpmList] = useState(() => readLocalArray(STORAGE_KEYS.kpm));
-  const [kpmExtraColumns, setKpmExtraColumns] = useState(() => readLocalArray(STORAGE_KEYS.cols));
-  const [anggotaList, setAnggotaList] = useState(() => readLocalArray(STORAGE_KEYS.anggota));
-  const [pengurusList, setPengurusList] = useState(() => readLocalArray(STORAGE_KEYS.pengurus));
-  const [berkasList, setBerkasList] = useState(() => readLocalArray(STORAGE_KEYS.berkas));
-  const [geotagList, setGeotagList] = useState(() => readLocalArray(STORAGE_KEYS.geotags));
-  const [kegiatanList, setKegiatanList] = useState(() => readLocalArray(STORAGE_KEYS.kegiatan));
-  const [artExtraColumns, setArtExtraColumns] = useState(() => readLocalArray(STORAGE_KEYS.artCols));
+  const [kpmExtraColumns, setKpmExtraColumns] = useState(() =>
+    readLocalArray(STORAGE_KEYS.cols)
+  );
+  const [anggotaList, setAnggotaList] = useState(() =>
+    readLocalArray(STORAGE_KEYS.anggota)
+  );
+  const [pengurusList, setPengurusList] = useState(() =>
+    readLocalArray(STORAGE_KEYS.pengurus)
+  );
+  const [berkasList, setBerkasList] = useState(() =>
+    readLocalArray(STORAGE_KEYS.berkas)
+  );
+  const [geotagList, setGeotagList] = useState(() =>
+    readLocalArray(STORAGE_KEYS.geotags)
+  );
+  const [kegiatanList, setKegiatanList] = useState(() =>
+    readLocalArray(STORAGE_KEYS.kegiatan)
+  );
+  const [artExtraColumns, setArtExtraColumns] = useState(() =>
+    readLocalArray(STORAGE_KEYS.artCols)
+  );
 
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
@@ -173,23 +187,38 @@ export default function App() {
   }, []);
 
   const handleLocalSync = useCallback((patch = {}) => {
-    const bindings = [
-      ["kpmList", setKpmList, STORAGE_KEYS.kpm],
-      ["extraColumns", setKpmExtraColumns, STORAGE_KEYS.cols],
-      ["anggotaList", setAnggotaList, STORAGE_KEYS.anggota],
-      ["artExtraColumns", setArtExtraColumns, STORAGE_KEYS.artCols],
-      ["pengurusList", setPengurusList, STORAGE_KEYS.pengurus],
-      ["berkasList", setBerkasList, STORAGE_KEYS.berkas],
-      ["geotagList", setGeotagList, STORAGE_KEYS.geotags],
-      ["kegiatanList", setKegiatanList, STORAGE_KEYS.kegiatan],
-    ];
-
-    bindings.forEach(([key, setter, storageKey]) => {
-      if (Array.isArray(patch[key])) {
-        setter(patch[key]);
-        writeLocalArray(storageKey, patch[key]);
-      }
-    });
+    if (Array.isArray(patch.kpmList)) {
+      setKpmList(patch.kpmList);
+      writeLocalArray(STORAGE_KEYS.kpm, patch.kpmList);
+    }
+    if (Array.isArray(patch.extraColumns)) {
+      setKpmExtraColumns(patch.extraColumns);
+      writeLocalArray(STORAGE_KEYS.cols, patch.extraColumns);
+    }
+    if (Array.isArray(patch.anggotaList)) {
+      setAnggotaList(patch.anggotaList);
+      writeLocalArray(STORAGE_KEYS.anggota, patch.anggotaList);
+    }
+    if (Array.isArray(patch.artExtraColumns)) {
+      setArtExtraColumns(patch.artExtraColumns);
+      writeLocalArray(STORAGE_KEYS.artCols, patch.artExtraColumns);
+    }
+    if (Array.isArray(patch.pengurusList)) {
+      setPengurusList(patch.pengurusList);
+      writeLocalArray(STORAGE_KEYS.pengurus, patch.pengurusList);
+    }
+    if (Array.isArray(patch.berkasList)) {
+      setBerkasList(patch.berkasList);
+      writeLocalArray(STORAGE_KEYS.berkas, patch.berkasList);
+    }
+    if (Array.isArray(patch.geotagList)) {
+      setGeotagList(patch.geotagList);
+      writeLocalArray(STORAGE_KEYS.geotags, patch.geotagList);
+    }
+    if (Array.isArray(patch.kegiatanList)) {
+      setKegiatanList(patch.kegiatanList);
+      writeLocalArray(STORAGE_KEYS.kegiatan, patch.kegiatanList);
+    }
   }, []);
 
   useEffect(() => {
@@ -293,7 +322,8 @@ export default function App() {
         (k) =>
           (p.kpmId && String(k.id) === String(p.kpmId)) ||
           (p.nik && String(k.nik).toLowerCase() === String(p.nik).toLowerCase()) ||
-          (p.nama && String(k.kepalaKeluarga).toLowerCase() === String(p.nama).toLowerCase())
+          (p.nama &&
+            String(k.kepalaKeluarga).toLowerCase() === String(p.nama).toLowerCase())
       );
       return {
         ...p,
@@ -351,11 +381,17 @@ export default function App() {
   }
 
   if (!user) {
-    return <Login onLoginSuccess="{setUser}"/>;
+    return <Login onLoginSuccess={setUser} />;
   }
 
   return (
-    <Layout menu="{MENU}" onLogout="{()" setTab="{setTab}" tab="{tab}" user="{user}"> signOut(auth)}>
+    <Layout
+      menu={MENU}
+      tab={tab}
+      setTab={setTab}
+      user={user}
+      onLogout={() => signOut(auth)}
+    >
       {toast && (
         <div className="fixed bottom-4 right-4 z-50 rounded-xl bg-emerald-600/95 text-white px-4 py-2.5 text-xs shadow-lg">
           <div className="font-bold">{toast.title}</div>
@@ -363,28 +399,75 @@ export default function App() {
         </div>
       )}
       {tab === "dashboard" && (
-        <Dashboard anggotaList="{linkedAnggotaList}" berkasList="{berkasList}" geotagList="{geotagList}" graduasiList="{graduasiSummary.list}" graduasiSummary="{graduasiSummary}" kegiatanList="{kegiatanList}" kpmList="{enrichedKpmList}" pengurusList="{linkedPengurusList}"/>
+        <Dashboard
+          kpmList={enrichedKpmList}
+          anggotaList={linkedAnggotaList}
+          pengurusList={linkedPengurusList}
+          graduasiList={graduasiSummary.list}
+          graduasiSummary={graduasiSummary}
+          berkasList={berkasList}
+          geotagList={geotagList}
+          kegiatanList={kegiatanList}
+        />
       )}
       {tab === "kpm" && (
-        <DataKPM extraColumns="{kpmExtraColumns}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
+        <DataKPM
+          kpmList={enrichedKpmList}
+          extraColumns={kpmExtraColumns}
+          onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
+        />
       )}
       {tab === "art" && (
-        <AnggotaKeluarga anggotaList="{linkedAnggotaList}" extraColumns="{artExtraColumns}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
+        <AnggotaKeluarga
+          kpmList={enrichedKpmList}
+          anggotaList={linkedAnggotaList}
+          extraColumns={artExtraColumns}
+          onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
+        />
       )}
       {tab === "pengurus" && (
-        <PengurusBantuan anggotaList="{linkedAnggotaList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}" pengurusList="{linkedPengurusList}"/>
+        <PengurusBantuan
+          pengurusList={linkedPengurusList}
+          kpmList={enrichedKpmList}
+          anggotaList={linkedAnggotaList}
+          onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
+        />
       )}
       {tab === "graduasi" && (
-        <Graduasi extraColumns="{kpmExtraColumns}" graduasiList="{graduasiSummary.list}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
+        <Graduasi
+          kpmList={enrichedKpmList}
+          graduasiList={graduasiSummary.list}
+          extraColumns={kpmExtraColumns}
+          onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
+        />
       )}
       {tab === "berkas" && (
-        <BerkasDrive berkasList="{berkasList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
+        <BerkasDrive
+          kpmList={enrichedKpmList}
+          berkasList={berkasList}
+          onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
+        />
       )}
       {tab === "geotag" && (
-        <Geotagging geotagList="{geotagList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
+        <Geotagging
+          kpmList={enrichedKpmList}
+          geotagList={geotagList}
+          onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
+        />
       )}
       {tab === "kegiatan" && (
-        <Kegiatan kegiatanList="{kegiatanList}" kpmList="{enrichedKpmList}" onLocalSync="{handleLocalSync}" onNotify="{notifySuccess}"/>
+        <Kegiatan
+          kegiatanList={kegiatanList}
+          kpmList={enrichedKpmList}
+          onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
+        />
       )}
     </Layout>
   );
