@@ -22,6 +22,7 @@ import {
 } from "../utils/kpmAutoFormula";
 
 const NOTES_CACHE_KEY = "ebukbes_graduasi_notes_v1";
+const SIKSNG_CACHE_KEY = "ebukbes_graduasi_siksng_v1";
 
 function normalizeKey(str = "") {
   return String(str).toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -88,16 +89,48 @@ function resolveKetGraduasi(row) {
     "CATATAN GRADUASI",
     "ketGraduasi",
   ]);
-  if (direct) return direct.toUpperCase();
+  if (direct) return String(direct).trim();
 
   const fromKpm = getKpmCellValue(row, "KET GRADUASI");
   if (fromKpm !== undefined && fromKpm !== null && String(fromKpm).trim() !== "") {
-    return String(fromKpm).trim().toUpperCase();
+    return String(fromKpm).trim();
   }
 
   const { years } = calculateMasaKepesertaan(row, getKpmCellValue);
   const computed = calculateKetGraduasi(row, getKpmCellValue, years);
-  return computed ? String(computed).trim().toUpperCase() : "-";
+  return computed ? String(computed).trim() : "-";
+}
+
+function normalizeSiksngStatus(raw) {
+  const u = String(raw || "").trim().toUpperCase();
+  if (u === "SUDAH" || u === "YA" || u === "TRUE" || u === "1" || u === "CEKLIS") {
+    return "SUDAH";
+  }
+  return "BELUM";
+}
+
+function normalizeKetSiksng(raw) {
+  const u = String(raw || "").trim().toUpperCase();
+  if (u === "HILANG" || u === "TIDAK ADA" || u === "KOSONG") {
+    return "HILANG";
+  }
+  if (u === "ADA") {
+    return "ADA";
+  }
+  return "";
+}
+
+function computeAutoStatusKpm(siksng, ketSiksng, existingStatus = "") {
+  const s = normalizeSiksngStatus(siksng);
+  const k = normalizeKetSiksng(ketSiksng);
+  if (s === "SUDAH" && k === "ADA") {
+    return "NON AKTIF";
+  }
+  const cur = String(existingStatus || "").trim().toUpperCase();
+  if (cur === "NON AKTIF" && !(s === "SUDAH" && k === "ADA")) {
+    return "AKTIF";
+  }
+  return existingStatus || "AKTIF";
 }
 
 function isGraduasiHeader(header = "") {
@@ -143,9 +176,23 @@ function getRowStorageKey(row, index = 0) {
   return String(rawId).replace(/[.#$[\]/]/g, "_");
 }
 
+function getKpmFirebaseKey(row, fallbackKey = "") {
+  const rawId = row?.id || row?.kpmId || fallbackKey;
+  return String(rawId || "").replace(/[.#$[\]/]/g, "_");
+}
+
 function readCachedNotes() {
   try {
     const raw = JSON.parse(localStorage.getItem(NOTES_CACHE_KEY) || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function readCachedSiksng() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SIKSNG_CACHE_KEY) || "{}");
     return raw && typeof raw === "object" ? raw : {};
   } catch {
     return {};
@@ -227,25 +274,38 @@ export default function Graduasi({
   const [kategoriFilter, setKategoriFilter] = useState("SEMUA");
   const [wilayahFilter, setWilayahFilter] = useState("SEMUA");
   const [notesMap, setNotesMap] = useState(() => readCachedNotes());
+  const [siksngMap, setSiksngMap] = useState(() => readCachedSiksng());
   const [draftNotes, setDraftNotes] = useState({});
   const [savingKey, setSavingKey] = useState(null);
   const [savedKey, setSavedKey] = useState(null);
+  const [syncingKey, setSyncingKey] = useState(null);
 
   useEffect(() => {
     const notesRef = ref(db, "graduasi");
     const unsub = onValue(notesRef, (snap) => {
       const val = snap.val();
       if (!val || typeof val !== "object") return;
-      const next = {};
+      const nextNotes = {};
+      const nextSiksng = {};
       Object.entries(val).forEach(([key, item]) => {
-        if (item && typeof item === "object" && item.keterangan !== undefined) {
-          next[key] = String(item.keterangan ?? "");
+        if (item && typeof item === "object") {
+          if (item.keterangan !== undefined) {
+            nextNotes[key] = String(item.keterangan ?? "");
+          }
+          if (item.siksng !== undefined || item.ketSiksng !== undefined || item.status !== undefined) {
+            nextSiksng[key] = {
+              siksng: normalizeSiksngStatus(item.siksng),
+              ketSiksng: normalizeKetSiksng(item.ketSiksng),
+              status: item.status ? String(item.status).toUpperCase() : "",
+            };
+          }
         } else if (typeof item === "string") {
-          next[key] = item;
+          nextNotes[key] = item;
         }
       });
+
       setNotesMap((prev) => {
-        const merged = { ...prev, ...next };
+        const merged = { ...prev, ...nextNotes };
         try {
           localStorage.setItem(NOTES_CACHE_KEY, JSON.stringify(merged));
         } catch {
@@ -253,6 +313,18 @@ export default function Graduasi({
         }
         return merged;
       });
+
+      if (Object.keys(nextSiksng).length > 0) {
+        setSiksngMap((prev) => {
+          const merged = { ...prev, ...nextSiksng };
+          try {
+            localStorage.setItem(SIKSNG_CACHE_KEY, JSON.stringify(merged));
+          } catch {
+            // abaikan error storage
+          }
+          return merged;
+        });
+      }
     });
     return () => unsub();
   }, []);
@@ -261,6 +333,7 @@ export default function Graduasi({
     const baseRows = Array.isArray(kpmList) ? kpmList : [];
     return baseRows.map((row, idx) => {
       const rowKey = getRowStorageKey(row, idx);
+      const kpmKey = getKpmFirebaseKey(row, rowKey);
       const kk = getField(row, ["NO KK", "noKK"]);
       const nik = getField(row, ["NIK", "nik"]);
       const kepalaKeluarga =
@@ -306,10 +379,32 @@ export default function Graduasi({
 
       const ketGraduasi = resolveKetGraduasi(row);
 
+      const cachedSiksng = siksngMap[rowKey] || siksngMap[kpmKey] || {};
+      const rowSiksngRaw = getField(row, ["SIKSNG", "siksng"]);
+      const rowKetSiksngRaw = getField(row, ["KET SIKSNG", "KET. SIKSNG", "ketSiksng"]);
+      const rowStatusRaw = getField(row, ["STATUS", "status", "STATUS KPM"]);
+
+      const siksng = normalizeSiksngStatus(
+        cachedSiksng.siksng ||
+          rowSiksngRaw ||
+          (gradMatch ? getField(gradMatch, ["SIKSNG", "siksng"]) : "")
+      );
+      const ketSiksng = normalizeKetSiksng(
+        cachedSiksng.ketSiksng ||
+          rowKetSiksngRaw ||
+          (gradMatch ? getField(gradMatch, ["KET SIKSNG", "ketSiksng"]) : "")
+      );
+      const status = computeAutoStatusKpm(
+        siksng,
+        ketSiksng,
+        cachedSiksng.status || rowStatusRaw
+      );
+
       return {
         ...row,
         _gradMatchKeterangan: gradMatch ? getField(gradMatch, ["KETERANGAN", "keterangan"]) : "",
         _rowKey: rowKey,
+        _kpmKey: kpmKey,
         _noKK: kk || "-",
         _nik: nik || "-",
         _kepalaKeluarga: kepalaKeluarga,
@@ -317,9 +412,12 @@ export default function Graduasi({
         _desa: desa,
         _graduasi: graduasiVal,
         _ketGraduasi: ketGraduasi,
+        _siksng: siksng,
+        _ketSiksng: ketSiksng,
+        _status: status,
       };
     });
-  }, [kpmList, graduasiList, anggotaList]);
+  }, [kpmList, graduasiList, anggotaList, siksngMap]);
 
   const dynamicKpmHeaders = useMemo(
     () => collectKpmGraduasiEkonomiHeaders(enrichedSourceRows, extraColumns),
@@ -349,8 +447,81 @@ export default function Graduasi({
     return row._gradMatchKeterangan || getField(row, ["KETERANGAN", "keterangan"]);
   };
 
+  const syncSiksngAndStatusToKpm = async (row, nextSiksng, nextKetSiksng) => {
+    const key = row._rowKey;
+    const kpmKey = row._kpmKey || key;
+    const normSiksng = normalizeSiksngStatus(nextSiksng);
+    const normKet = normalizeKetSiksng(nextKetSiksng);
+    const nextStatus = computeAutoStatusKpm(normSiksng, normKet, row._status);
+    const isNonAktif = normSiksng === "SUDAH" && normKet === "ADA";
+
+    const nextCache = {
+      ...siksngMap,
+      [key]: { siksng: normSiksng, ketSiksng: normKet, status: nextStatus },
+    };
+    setSiksngMap(nextCache);
+    try {
+      localStorage.setItem(SIKSNG_CACHE_KEY, JSON.stringify(nextCache));
+    } catch {
+      // abaikan error storage
+    }
+
+    setSyncingKey(key);
+    const nowIso = new Date().toISOString();
+
+    try {
+      await update(ref(db, `graduasi/${key}`), {
+        kpmId: kpmKey,
+        nik: row._nik,
+        noKK: row._noKK,
+        namaKepalaKeluarga: row._kepalaKeluarga,
+        desa: row._desa,
+        graduasi: row._graduasi,
+        ketGraduasi: row._ketGraduasi,
+        kategoriGraduasi: row.kategoriGraduasi,
+        siksng: normSiksng,
+        ketSiksng: normKet,
+        status: nextStatus,
+        updatedAt: nowIso,
+      });
+
+      if (kpmKey) {
+        const kpmPayload = {
+          SIKSNG: normSiksng,
+          "KET SIKSNG": normKet,
+          updatedAt: nowIso,
+        };
+        if (isNonAktif) {
+          kpmPayload.STATUS = "NON AKTIF";
+          kpmPayload.status = "NON AKTIF";
+        }
+        await update(ref(db, `kpm/${kpmKey}`), kpmPayload);
+      }
+
+      if (isNonAktif) {
+        onNotify?.(
+          "Status Otomatis NON AKTIF",
+          `${row._kepalaKeluarga}: SIKSNG SUDAH & KET SIKSNG ADA → STATUS NON AKTIF terupdate di Data KPM.`
+        );
+      } else {
+        onNotify?.(
+          "SIKSNG Tersimpan",
+          `${row._kepalaKeluarga}: SIKSNG ${normSiksng}${normKet ? ` (${normKet})` : ""}.`
+        );
+      }
+    } catch {
+      onNotify?.(
+        "Cache Lokal",
+        "Perubahan SIKSNG disimpan lokal; akan sinkron saat koneksi pulih."
+      );
+    } finally {
+      setSyncingKey(null);
+    }
+  };
+
   const handleSaveKeterangan = async (row) => {
     const key = row._rowKey;
+    const kpmKey = row._kpmKey || key;
     const value = String(getKeteranganValue(row) ?? "").trim();
 
     setSavingKey(key);
@@ -364,7 +535,7 @@ export default function Graduasi({
 
     try {
       await update(ref(db, `graduasi/${key}`), {
-        kpmId: row.id || key,
+        kpmId: kpmKey,
         nik: row._nik,
         noKK: row._noKK,
         namaKepalaKeluarga: row._kepalaKeluarga,
@@ -372,6 +543,9 @@ export default function Graduasi({
         graduasi: row._graduasi,
         ketGraduasi: row._ketGraduasi,
         kategoriGraduasi: row.kategoriGraduasi,
+        siksng: row._siksng,
+        ketSiksng: row._ketSiksng,
+        status: row._status,
         keterangan: value,
         updatedAt: new Date().toISOString(),
       });
@@ -418,6 +592,9 @@ export default function Graduasi({
         r._desa,
         r._graduasi,
         r._ketGraduasi,
+        r._siksng,
+        r._ketSiksng,
+        r._status,
         r.kategoriGraduasi,
         ket,
       ]
@@ -444,6 +621,9 @@ export default function Graduasi({
       "GRADUASI",
       "KATEGORI GRADUASI",
       "KET GRADUASI",
+      "SIKSNG",
+      "KET SIKSNG",
+      "STATUS",
       "CATATAN MANUAL",
     ],
     []
@@ -460,6 +640,9 @@ export default function Graduasi({
         GRADUASI: r._graduasi || "-",
         "KATEGORI GRADUASI": r.kategoriGraduasi,
         "KET GRADUASI": r._ketGraduasi || "-",
+        SIKSNG: r._siksng,
+        "KET SIKSNG": r._ketSiksng || "-",
+        STATUS: r._status || "AKTIF",
         "CATATAN MANUAL": getKeteranganValue(r),
       })),
     [filteredRows, draftNotes, notesMap]
@@ -481,6 +664,9 @@ export default function Graduasi({
             <td>${r._graduasi || "-"}</td>
             <td>${r.kategoriGraduasi}</td>
             <td>${r._ketGraduasi || "-"}</td>
+            <td>${r._siksng}</td>
+            <td>${r._ketSiksng || "-"}</td>
+            <td>${r._status || "AKTIF"}</td>
             <td>${getKeteranganValue(r) || "-"}</td>
           </tr>`
       )
@@ -491,7 +677,7 @@ export default function Graduasi({
       </head><body>
       <h3>Rekap KPM Graduasi (${filteredRows.length} Data)</h3>
       <p>Total: ${summary.total} | PPSE: ${summary.ppse} | Mandiri: ${summary.mandiri} | Alami: ${summary.alami} | Lainnya: ${summary.lainnya}</p>
-      <table><thead><tr><th>NO</th><th>NO KK</th><th>NIK</th><th>NAMA KEPALA KELUARGA</th><th>ISTRI</th><th>DESA/KELURAHAN</th><th>GRADUASI</th><th>KATEGORI</th><th>KET GRADUASI</th><th>CATATAN MANUAL</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+      <table><thead><tr><th>NO</th><th>NO KK</th><th>NIK</th><th>NAMA KEPALA KELUARGA</th><th>ISTRI</th><th>DESA/KELURAHAN</th><th>GRADUASI</th><th>KATEGORI</th><th>KET GRADUASI</th><th>SIKSNG</th><th>KET SIKSNG</th><th>STATUS</th><th>CATATAN MANUAL</th></tr></thead><tbody>${rowsHtml}</tbody></table>
       <script>window.onload=()=>window.print();</script></body></html>
     `);
     win.document.close();
@@ -512,6 +698,14 @@ export default function Graduasi({
     return "bg-slate-800/80 text-blue-100/90 border-white/15";
   };
 
+  const statusTone = (status) => {
+    const u = String(status || "").toUpperCase();
+    if (u === "NON AKTIF" || u === "NONAKTIF") {
+      return "bg-rose-600/90 text-white border-rose-300/60 font-bold";
+    }
+    return "bg-emerald-600/80 text-white border-emerald-300/50 font-semibold";
+  };
+
   const cardRing = (kat) =>
     kategoriFilter === kat ? "ring-2 ring-amber-300 scale-[1.01]" : "hover:brightness-110";
 
@@ -524,7 +718,7 @@ export default function Graduasi({
             Graduasi KPM
           </h2>
           <p className="text-xs text-blue-200/80">
-            Mengambil <b>DESA/KELURAHAN</b>, <b>GRADUASI</b>, dan <b>KET GRADUASI</b> dari Data KPM (kosong tidak diambil). Kolom kanan untuk catatan manual.
+            Mengambil <b>DESA/KELURAHAN</b>, <b>GRADUASI</b>, dan <b>KET GRADUASI</b> secara utuh dari Data KPM. Jika <b>SIKSNG = SUDAH</b> dan <b>KET SIKSNG = ADA</b>, maka <b>STATUS</b> otomatis <b>NON AKTIF</b> dan terupdate ke Data KPM.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -643,7 +837,7 @@ export default function Graduasi({
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari NO KK, NIK, kepala keluarga, istri, desa, graduasi, ket graduasi, atau catatan..."
+            placeholder="Cari NO KK, NIK, kepala keluarga, istri, desa, graduasi, ket graduasi, SIKSNG, atau catatan..."
             className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
           />
         </div>
@@ -685,6 +879,9 @@ export default function Graduasi({
               <th className="px-3 py-2.5 border-b border-blue-300/15">GRADUASI</th>
               <th className="px-3 py-2.5 border-b border-blue-300/15">KATEGORI</th>
               <th className="px-3 py-2.5 border-b border-blue-300/15">KET GRADUASI</th>
+              <th className="px-3 py-2.5 border-b border-blue-300/15">SIKSNG</th>
+              <th className="px-3 py-2.5 border-b border-blue-300/15">KET SIKSNG</th>
+              <th className="px-3 py-2.5 border-b border-blue-300/15">STATUS</th>
               <th className="px-3 py-2.5 border-b border-blue-300/15 min-w-[260px]">
                 CATATAN (MANUAL)
               </th>
@@ -696,6 +893,8 @@ export default function Graduasi({
               const ketVal = getKeteranganValue(row);
               const isSaving = savingKey === key;
               const isSaved = savedKey === key;
+              const isSyncing = syncingKey === key;
+              const isSiksngSudah = row._siksng === "SUDAH";
 
               return (
                 <tr key={key || idx} className="hover:bg-blue-500/10 align-middle">
@@ -734,6 +933,51 @@ export default function Graduasi({
                     </span>
                   </td>
                   <td className="px-3 py-2">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer select-none px-2 py-1 rounded-lg bg-[#071936] border border-cyan-400/30">
+                      <input
+                        type="checkbox"
+                        checked={isSiksngSudah}
+                        disabled={isSyncing}
+                        onChange={(e) => {
+                          const nextSiksng = e.target.checked ? "SUDAH" : "BELUM";
+                          syncSiksngAndStatusToKpm(row, nextSiksng, row._ketSiksng);
+                        }}
+                        className="accent-amber-400 w-3.5 h-3.5 cursor-pointer"
+                      />
+                      <span
+                        className={`text-[10px] font-bold ${
+                          isSiksngSudah ? "text-emerald-300" : "text-blue-200/75"
+                        }`}
+                      >
+                        {row._siksng}
+                      </span>
+                    </label>
+                  </td>
+                  <td className="px-3 py-2">
+                    <select
+                      value={row._ketSiksng}
+                      disabled={isSyncing}
+                      onChange={(e) =>
+                        syncSiksngAndStatusToKpm(row, row._siksng, e.target.value)
+                      }
+                      className="px-2 py-1 rounded-lg bg-[#071936] border border-cyan-400/30 text-[11px] text-white focus:outline-none focus:border-amber-400"
+                    >
+                      <option value="">Pilih</option>
+                      <option value="ADA">ADA</option>
+                      <option value="HILANG">HILANG</option>
+                    </select>
+                  </td>
+                  <td className="px-3 py-2">
+                    <span
+                      className={`px-2 py-0.5 rounded-lg text-[10px] border inline-flex items-center gap-1 ${statusTone(
+                        row._status
+                      )}`}
+                    >
+                      {isSyncing && <Loader2 className="w-3 h-3 animate-spin" />}
+                      {row._status || "AKTIF"}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2">
                     <div className="flex items-center gap-1.5">
                       <input
                         type="text"
@@ -769,7 +1013,7 @@ export default function Graduasi({
             {filteredRows.length === 0 && (
               <tr>
                 <td
-                  colSpan={10}
+                  colSpan={13}
                   className="px-4 py-6 text-center text-blue-200/70"
                 >
                   Belum ada data KPM yang memiliki isi pada header GRADUASI.
