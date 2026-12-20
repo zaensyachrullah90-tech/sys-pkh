@@ -308,7 +308,11 @@ export function normalizePersonName(val) {
 }
 
 export function sanitizeKpmKey(key) {
-  return String(key || "item").replace(/[.#$/[\]]/g, "_");
+  return String(key || "item")
+    .replace(/[.#$/[\]]/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "")
+    .slice(0, 140);
 }
 
 export function getRowNik(row) {
@@ -338,80 +342,104 @@ export function getRowPengurus(row) {
 }
 
 /**
- * Kunci anti-ganda sesuai urutan prioritas:
- * 1. NIK sama (jika NIK >= 8 digit)
- * 2. Jika tidak ada NIK -> NO KK + NAMA
- * 3. Jika tidak ada NO KK + NAMA -> NO KK + ISTRI
- * 4. Jika tidak ada NO KK + ISTRI -> NO KK + PENGURUS
+ * Mengembalikan daftar kunci identitas yang dimiliki baris (berurutan prioritas):
+ * 1. NIK sama (jika >= 8 digit)
+ * 2. NO KK + NAMA
+ * 3. NO KK + ISTRI
+ * 4. NO KK + PENGURUS
  */
-export function buildStrictDuplicateKey(row, fallbackIdx = 0) {
+export function getRowIdentityKeys(row, fallbackIdx = 0) {
+  const keys = [];
   const nik = getRowNik(row);
-  if (nik.length >= 8) {
-    return { key: `nik_${nik}`, reason: `NIK sama (${nik})` };
-  }
-
   const kk = getRowNoKk(row);
   const nama = getRowNama(row);
   const istri = getRowIstri(row);
   const pengurus = getRowPengurus(row);
 
-  if (kk && nama) {
-    return {
-      key: `kk_nama_${kk}_${nama.replace(/\s+/g, "_")}`,
-      reason: `NO KK + Nama (${kk} · ${nama})`,
-    };
-  }
-  if (kk && istri) {
-    return {
-      key: `kk_istri_${kk}_${istri.replace(/\s+/g, "_")}`,
-      reason: `NO KK + Istri (${kk} · ${istri})`,
-    };
-  }
-  if (kk && pengurus) {
-    return {
-      key: `kk_pengurus_${kk}_${pengurus.replace(/\s+/g, "_")}`,
-      reason: `NO KK + Pengurus (${kk} · ${pengurus})`,
-    };
-  }
+  if (nik.length >= 8) keys.push(`nik_${nik}`);
+  if (kk && nama) keys.push(`kk_nama_${kk}_${nama.replace(/\s+/g, "_")}`);
+  if (!nik && kk && istri) keys.push(`kk_istri_${kk}_${istri.replace(/\s+/g, "_")}`);
+  if (!nik && kk && pengurus) keys.push(`kk_pengurus_${kk}_${pengurus.replace(/\s+/g, "_")}`);
 
-  if (kk) return { key: `kk_${kk}`, reason: `NO KK (${kk})` };
-  if (nama) return { key: `nama_${nama.replace(/\s+/g, "_")}`, reason: `Nama (${nama})` };
-  return { key: `row_${fallbackIdx}`, reason: `Baris ${fallbackIdx}` };
+  if (keys.length === 0) {
+    if (kk) keys.push(`kk_${kk}`);
+    else if (nama) keys.push(`nama_${nama.replace(/\s+/g, "_")}`);
+    else keys.push(`row_${fallbackIdx}`);
+  }
+  return keys;
+}
+
+export function buildStrictDuplicateKey(row, fallbackIdx = 0) {
+  const keys = getRowIdentityKeys(row, fallbackIdx);
+  return { key: keys[0], reason: keys[0], allKeys: keys };
 }
 
 export function buildKpmDedupKey(row, fallbackIdx = 0) {
-  return buildStrictDuplicateKey(row, fallbackIdx).key;
+  return getRowIdentityKeys(row, fallbackIdx)[0];
+}
+
+function mergeEmptyFields(primary, secondary) {
+  const merged = { ...primary };
+  for (const [k, v] of Object.entries(secondary || {})) {
+    if (k === "id") continue;
+    const hasPrimary =
+      merged[k] !== undefined && merged[k] !== null && String(merged[k]).trim() !== "";
+    const hasSecondary = v !== undefined && v !== null && String(v).trim() !== "";
+    if (!hasPrimary && hasSecondary) {
+      merged[k] = v;
+    }
+  }
+  return merged;
 }
 
 /**
- * Menghapus otomatis seluruh baris ganda (menyisakan baris pertama/utama)
- * berdasarkan urutan prioritas: NIK -> NO KK+NAMA -> NO KK+ISTRI -> NO KK+PENGURUS.
+ * Mesin anti-ganda canggih:
+ * - Cek NIK sama, jika tidak ada NIK -> NO KK + NAMA, jika tidak ada -> NO KK + ISTRI, jika tidak ada -> NO KK + PENGURUS.
+ * - Juga mendeteksi benturan silang antar kunci identitas.
+ * - Menghapus otomatis seluruh duplikat, menyisakan 1 data terbaik (dengan pengisian field kosong dari duplikat).
  */
 export function deduplicateRowsAuto(rows = [], activeColumns = []) {
   const list = Array.isArray(rows) ? rows : [];
-  const seenKeys = new Map();
+  const keyToIndex = new Map();
   const uniqueRows = [];
   const removedIds = [];
   const removedReasons = [];
 
   list.forEach((rawRow, idx) => {
     const norm = normalizeKpmRow(rawRow);
-    const { key, reason } = buildStrictDuplicateKey(norm, idx);
-    const id = sanitizeKpmKey(norm.id || key || `row_${idx}`);
+    const rawId = String(norm.id || `row_${idx}`);
+    const idKeys = getRowIdentityKeys(norm, idx);
+    const primaryKey = idKeys[0];
 
-    if (seenKeys.has(key)) {
-      removedIds.push(id);
-      removedReasons.push(reason);
+    let matchedIdx = -1;
+    let matchedReason = "";
+    for (const k of idKeys) {
+      if (keyToIndex.has(k)) {
+        matchedIdx = keyToIndex.get(k);
+        matchedReason = k;
+        break;
+      }
+    }
+
+    if (matchedIdx !== -1) {
+      uniqueRows[matchedIdx] = mergeEmptyFields(uniqueRows[matchedIdx], norm);
+      removedIds.push(rawId);
+      removedReasons.push(matchedReason);
       return;
     }
 
-    seenKeys.set(key, id);
+    const canonicalId = sanitizeKpmKey(primaryKey);
     const finalRow = applyAutoFormulasToRow(
-      { ...norm, id: sanitizeKpmKey(key) },
+      { ...norm, id: canonicalId },
       activeColumns,
       getKpmCellValue
     );
+    const newIdx = uniqueRows.length;
     uniqueRows.push(finalRow);
+
+    idKeys.forEach((k) => {
+      if (!keyToIndex.has(k)) keyToIndex.set(k, newIdx);
+    });
   });
 
   return {
@@ -466,9 +494,7 @@ function getTodayWita() {
 function calcAgeFromBirthDate(birthYear, birthMonth0, birthDay) {
   const { y, m, d } = getTodayWita();
   let age = y - birthYear;
-  if (m < birthMonth0 || (m === birthMonth0 && d < birthDay)) {
-    age -= 1;
-  }
+  if (m < birthMonth0 || (m === birthMonth0 && d < birthDay)) age -= 1;
   return age >= 0 && age <= 130 ? age : null;
 }
 
@@ -529,9 +555,7 @@ function parseBirthDateFromNik(rawNik) {
 export function calculateAutoAge(row, getCellValue = getKpmCellValue) {
   const tglLahirRaw = getCellValue(row, "TANGGAL LAHIR") || getCellValue(row, "TTL") || "";
   let parsed = parseBirthDateString(tglLahirRaw);
-  if (!parsed) {
-    parsed = parseBirthDateFromNik(getCellValue(row, "NIK") || row?.nik || "");
-  }
+  if (!parsed) parsed = parseBirthDateFromNik(getCellValue(row, "NIK") || row?.nik || "");
   if (!parsed) return { ageNumber: null, ageText: "" };
   const age = calcAgeFromBirthDate(parsed.year, parsed.month, parsed.day);
   if (age === null) return { ageNumber: null, ageText: "" };
@@ -591,9 +615,7 @@ export function applyAutoFormulasToRow(row, activeColumns = [], getCellValue = g
   }
 
   const masa = calculateMasaKepesertaan(next, getCellValue);
-  if (colSet.has("MASA KEPESERTAAN") && masa.text) {
-    next["MASA KEPESERTAAN"] = masa.text;
-  }
+  if (colSet.has("MASA KEPESERTAAN") && masa.text) next["MASA KEPESERTAAN"] = masa.text;
 
   if (colSet.has("KET GRADUASI") || colSet.has("KET. GRADUASI")) {
     next["KET GRADUASI"] = calculateKetGraduasi(next, getCellValue, masa.years);
@@ -624,41 +646,26 @@ export function isGraduasiRowEligible(row, getCellValue = getKpmCellValue) {
   return isGraduasiTextEligible(autoKet) || isGraduasiTextEligible(rawKet);
 }
 
-/**
- * Menggabungkan data lama + data baru lalu otomatis menghapus ganda
- * sesuai prioritas: NIK -> NO KK+NAMA -> NO KK+ISTRI -> NO KK+PENGURUS.
- */
-export function processExcelUploadWithRules(existingRows = [], incomingRows = [], activeColumns = []) {
-  const baseDedup = deduplicateRowsAuto(existingRows, activeColumns);
-  const seenKeys = new Set(
-    baseDedup.uniqueRows.map((r, i) => buildStrictDuplicateKey(r, i).key)
+export function processExcelUploadWithRules(
+  existingRows = [],
+  incomingRows = [],
+  activeColumns = []
+) {
+  const beforeCount = Array.isArray(existingRows) ? existingRows.length : 0;
+  const combined = [
+    ...(Array.isArray(existingRows) ? existingRows : []),
+    ...(Array.isArray(incomingRows) ? incomingRows : []),
+  ];
+  const dedup = deduplicateRowsAuto(combined, activeColumns);
+  const insertedCount = Math.max(
+    0,
+    dedup.uniqueRows.length - Math.min(beforeCount, dedup.uniqueRows.length)
   );
-
-  const nextRows = [...baseDedup.uniqueRows];
-  let insertedCount = 0;
-  let rejectedCount = 0;
-
-  (Array.isArray(incomingRows) ? incomingRows : []).forEach((raw, i) => {
-    const norm = normalizeKpmRow(raw);
-    const { key } = buildStrictDuplicateKey(norm, nextRows.length + i);
-
-    if (seenKeys.has(key)) {
-      rejectedCount += 1;
-      return;
-    }
-
-    seenKeys.add(key);
-    const finalRow = applyAutoFormulasToRow(
-      { ...norm, id: sanitizeKpmKey(key) },
-      activeColumns,
-      getKpmCellValue
-    );
-    nextRows.push(finalRow);
-    insertedCount += 1;
-  });
+  const totalIncoming = Array.isArray(incomingRows) ? incomingRows.length : 0;
+  const rejectedCount = Math.max(0, totalIncoming - insertedCount);
 
   return {
-    rows: nextRows,
+    rows: dedup.uniqueRows,
     insertedCount,
     rejectedNikCount: rejectedCount,
     rejectedKkNamaCount: 0,
