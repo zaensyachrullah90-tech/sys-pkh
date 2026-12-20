@@ -11,7 +11,6 @@ import {
   sanitizeFirebaseObject,
 } from "../services/excelService";
 import {
-  KPM_HEADER_ALIASES,
   cleanKpmHeader,
   canonicalKpmHeader,
   getKpmCellValue,
@@ -20,13 +19,9 @@ import {
   formatChecklistDisplay,
   getChecklistItemCount,
   setChecklistItemCount,
-  digitsOnly,
-  getRowNik,
-  getRowNoKk,
-  buildKkNameKeys,
   sanitizeKpmKey,
-  buildKpmDedupKey,
-  detectDuplicateRows,
+  buildStrictDuplicateKey,
+  deduplicateRowsAuto,
   computeAutoFormulaValue,
   applyAutoFormulasToRow,
   isGraduasiTextEligible,
@@ -202,19 +197,6 @@ function prepareRowForFirebase(row = {}) {
     safeObj[encodeFbKey(k)] = v === null ? "" : v;
   }
   return safeObj;
-}
-
-function normalizeRowsKeepDuplicates(rows = []) {
-  const seenIds = new Set();
-  return (Array.isArray(rows) ? rows : []).map((r, i) => {
-    const norm = normalizeKpmRow(r);
-    let baseId = sanitizeKpmKey(norm.id || buildKpmDedupKey(norm, i));
-    if (seenIds.has(baseId)) {
-      baseId = `${baseId}__dup_${i}`;
-    }
-    seenIds.add(baseId);
-    return { ...norm, id: baseId };
-  });
 }
 
 function detectBestHeaderRowIndex(matrix = []) {
@@ -578,6 +560,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const viewSyncTimerRef = useRef(null);
   const lastViewTsRef = useRef(0);
   const firstFilterMountRef = useRef(true);
+  const autoCleanRunningRef = useRef(false);
 
   const pushToast = (title, message, variant = "success") => {
     const duration = 5000;
@@ -680,6 +663,38 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     }, 180);
   };
 
+  const syncRowsToFirebase = async (rows, extraCols, deleteIds = [], extraPatch = {}) => {
+    setBusySync(true);
+    try {
+      if (Array.isArray(extraCols)) await set(ref(db, "schema/kpmColumns"), extraCols);
+      if (Array.isArray(deleteIds) && deleteIds.length > 0) {
+        for (const batch of chunkArray(deleteIds, 300)) {
+          const delPatch = {};
+          batch.forEach((id) => {
+            delPatch[`kpm/${id}`] = null;
+          });
+          await update(ref(db), delPatch);
+        }
+      }
+      if (extraPatch && Object.keys(extraPatch).length > 0) {
+        for (const batch of chunkArray(Object.entries(extraPatch), 300)) {
+          await update(ref(db), Object.fromEntries(batch));
+        }
+      }
+      if (Array.isArray(rows) && rows.length > 0) {
+        for (const batch of chunkArray(rows, 300)) {
+          const patch = {};
+          batch.forEach((r) => {
+            patch[`kpm/${r.id}`] = prepareRowForFirebase(r);
+          });
+          await update(ref(db), patch);
+        }
+      }
+    } finally {
+      setBusySync(false);
+    }
+  };
+
   useEffect(() => {
     setLoadingDb(true);
     const kpmRef = ref(db, "kpm");
@@ -706,10 +721,23 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           return;
         }
 
-        const normalizedList = normalizeRowsKeepDuplicates(rawList);
-        safeSetStorage("ebukbes_kpm", JSON.stringify(normalizedList));
-        onLocalSync?.({ kpmList: normalizedList });
+        const dedup = deduplicateRowsAuto(rawList);
+        safeSetStorage("ebukbes_kpm", JSON.stringify(dedup.uniqueRows));
+        onLocalSync?.({ kpmList: dedup.uniqueRows });
         setLoadingDb(false);
+
+        // Hapus otomatis data ganda dari Firebase jika terdeteksi
+        if (dedup.removedCount > 0 && !autoCleanRunningRef.current) {
+          autoCleanRunningRef.current = true;
+          const staleIds = rawList
+            .map((r) => String(r.id))
+            .filter((id) => !dedup.uniqueRows.some((u) => String(u.id) === id));
+          syncRowsToFirebase(dedup.uniqueRows, null, staleIds)
+            .catch(() => {})
+            .finally(() => {
+              autoCleanRunningRef.current = false;
+            });
+        }
       },
       (err) => {
         setLoadingDb(false);
@@ -800,14 +828,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Selalu otomatis bersih dari data ganda di memori
   const normalizedKpmList = useMemo(
-    () => normalizeRowsKeepDuplicates(Array.isArray(kpmList) ? kpmList : []),
+    () => deduplicateRowsAuto(Array.isArray(kpmList) ? kpmList : []).uniqueRows,
     [kpmList]
-  );
-
-  const duplicateInfo = useMemo(
-    () => detectDuplicateRows(normalizedKpmList),
-    [normalizedKpmList]
   );
 
   const columns = useMemo(() => {
@@ -1110,38 +1134,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     }
   };
 
-  const syncRowsToFirebase = async (rows, extraCols, deleteIds = [], extraPatch = {}) => {
-    setBusySync(true);
-    try {
-      if (Array.isArray(extraCols)) await set(ref(db, "schema/kpmColumns"), extraCols);
-      if (Array.isArray(deleteIds) && deleteIds.length > 0) {
-        for (const batch of chunkArray(deleteIds, 300)) {
-          const delPatch = {};
-          batch.forEach((id) => {
-            delPatch[`kpm/${id}`] = null;
-          });
-          await update(ref(db), delPatch);
-        }
-      }
-      if (extraPatch && Object.keys(extraPatch).length > 0) {
-        for (const batch of chunkArray(Object.entries(extraPatch), 300)) {
-          await update(ref(db), Object.fromEntries(batch));
-        }
-      }
-      if (Array.isArray(rows) && rows.length > 0) {
-        for (const batch of chunkArray(rows, 300)) {
-          const patch = {};
-          batch.forEach((r) => {
-            patch[`kpm/${r.id}`] = prepareRowForFirebase(r);
-          });
-          await update(ref(db), patch);
-        }
-      }
-    } finally {
-      setBusySync(false);
-    }
-  };
-
   const openCreate = () => {
     if (!requireCrudAccess("menambah data KPM", () => openCreate())) return;
     setEditingId(null);
@@ -1174,48 +1166,26 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       updatedAt: witaNow,
     });
 
-    const nikBaru = getRowNik(candidate);
-    const kkBaru = getRowNoKk(candidate);
-    const kkKeysBaru = buildKkNameKeys(candidate);
-
-    const others = normalizedKpmList.filter((r) => String(r.id) !== String(editingId || ""));
-
-    if (nikBaru.length >= 8) {
-      const nikExist = others.some((r) => getRowNik(r) === nikBaru);
-      if (nikExist) {
-        pushToast("Ditolak (NIK Sama)", `NIK ${nikBaru} sudah terdaftar di database.`, "error");
-        return;
-      }
-    } else if (kkKeysBaru.length > 0) {
-      const kkNameExist = others.some((r) => {
-        const existingKeys = buildKkNameKeys(r);
-        return existingKeys.some((k) => kkKeysBaru.includes(k));
-      });
-      if (kkNameExist) {
-        pushToast(
-          "Ditolak (NO KK + Nama Sama)",
-          `Kombinasi NO KK ${kkBaru} dan nama pengurus/istri/kepala keluarga sudah ada.`,
-          "error"
-        );
-        return;
-      }
-    }
-
     const withFormula = applyAutoFormulasToRow(candidate, columns, getKpmCellValue);
-    const dedupKey = sanitizeKpmKey(buildKpmDedupKey(withFormula, Date.now()));
+    const { key } = buildStrictDuplicateKey(withFormula, Date.now());
+    const dedupKey = sanitizeKpmKey(key);
     const record = { ...withFormula, id: dedupKey };
-    const deleteIds = editingId && editingId !== dedupKey ? [editingId] : [];
-    const nextList = [
-      ...normalizedKpmList.filter((k) => k.id !== editingId && k.id !== dedupKey),
-      record,
-    ];
 
-    safeSetStorage("ebukbes_kpm", JSON.stringify(nextList));
-    onLocalSync?.({ kpmList: nextList });
+    const withoutOld = normalizedKpmList.filter(
+      (r) => String(r.id) !== String(editingId || "") && String(r.id) !== dedupKey
+    );
+    const dedup = deduplicateRowsAuto([...withoutOld, record], columns);
+
+    const deleteIds = [];
+    if (editingId && editingId !== dedupKey) deleteIds.push(editingId);
+    dedup.removedIds.forEach((id) => deleteIds.push(id));
+
+    safeSetStorage("ebukbes_kpm", JSON.stringify(dedup.uniqueRows));
+    onLocalSync?.({ kpmList: dedup.uniqueRows });
 
     try {
       await syncRowsToFirebase([record], null, deleteIds);
-      pushToast(editingId ? "Update Tersimpan" : "Data Tersimpan", `"${getRowNameForSort(record) || dedupKey}" tersimpan.`, "success");
+      pushToast(editingId ? "Update Tersimpan" : "Data Tersimpan", `"${getRowNameForSort(record) || dedupKey}" tersimpan (anti-ganda aktif).`, "success");
     } catch (err) {
       pushToast("Sync Tertunda", `Tersimpan lokal, gagal sync Firebase: ${err.message}`, "error");
     }
@@ -1232,35 +1202,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     try {
       await remove(ref(db, `kpm/${id}`));
       pushToast("Hapus Sukses", "Data KPM berhasil dihapus.", "success");
-    } catch (err) {
-      pushToast("Sync Gagal", err.message, "error");
-    }
-  };
-
-  const handleDeleteDuplicateRows = async () => {
-    if (!requireCrudAccess("menghapus data ganda", () => handleDeleteDuplicateRows())) return;
-    const info = detectDuplicateRows(normalizedKpmList);
-    if (info.removeDuplicateIds.length === 0) {
-      pushToast("Tidak Ada Data Ganda", "Semua baris sudah unik.", "info");
-      return;
-    }
-    if (!window.confirm(`Hapus ${info.removeDuplicateIds.length} baris data ganda (menyisakan 1 data utama)?`)) {
-      return;
-    }
-
-    const removeSet = new Set(info.removeDuplicateIds.map(String));
-    const nextList = normalizedKpmList.filter((r) => !removeSet.has(String(r.id)));
-    safeSetStorage("ebukbes_kpm", JSON.stringify(nextList));
-    onLocalSync?.({ kpmList: nextList });
-    setSelectedIds((prev) => prev.filter((id) => !removeSet.has(String(id))));
-
-    try {
-      await syncRowsToFirebase([], null, info.removeDuplicateIds);
-      pushToast(
-        "Data Ganda Dihapus",
-        `${info.removeDuplicateIds.length} baris ganda dihapus · ${nextList.length} data unik tersisa.`,
-        "success"
-      );
     } catch (err) {
       pushToast("Sync Gagal", err.message, "error");
     }
@@ -1303,17 +1244,13 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const handleDeduplicateNow = async () => {
     if (!requireCrudAccess("menjalankan cek anti-ganda")) return;
-    const info = detectDuplicateRows(normalizedKpmList);
-    if (info.removeDuplicateIds.length === 0) {
-      pushToast("Anti-Ganda Aman", `${normalizedKpmList.length} data unik, tidak ada duplikat.`, "success");
-      return;
-    }
-    safeSetStorage("ebukbes_kpm", JSON.stringify(info.uniqueRows));
-    onLocalSync?.({ kpmList: info.uniqueRows });
-    await syncRowsToFirebase([], null, info.removeDuplicateIds);
+    const dedup = deduplicateRowsAuto(normalizedKpmList, columns);
+    safeSetStorage("ebukbes_kpm", JSON.stringify(dedup.uniqueRows));
+    onLocalSync?.({ kpmList: dedup.uniqueRows });
+    await syncRowsToFirebase(dedup.uniqueRows, null, dedup.removedIds);
     pushToast(
-      "Anti-Ganda Selesai",
-      `${info.removeDuplicateIds.length} data ganda dihapus · ${info.uniqueRows.length} data unik.`,
+      "Anti-Ganda Otomatis Selesai",
+      `${dedup.removedCount} data ganda dihapus · ${dedup.uniqueRows.length} data unik.`,
       "success"
     );
   };
@@ -1405,11 +1342,12 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       else if (bulkMode === "CLEAR") nextVal = "";
       return normalizeKpmRow({ ...row, [bulkField]: nextVal, UPDATE_WITA: witaNow, updatedAt: witaNow });
     });
-    safeSetStorage("ebukbes_kpm", JSON.stringify(updatedRows));
-    onLocalSync?.({ kpmList: updatedRows });
-    await syncRowsToFirebase(updatedRows, null, []);
+    const dedup = deduplicateRowsAuto(updatedRows, columns);
+    safeSetStorage("ebukbes_kpm", JSON.stringify(dedup.uniqueRows));
+    onLocalSync?.({ kpmList: dedup.uniqueRows });
+    await syncRowsToFirebase(dedup.uniqueRows, null, dedup.removedIds);
     setBulkModalOpen(false);
-    pushToast("Edit Massal Sukses", `${targetIds.size} baris diperbarui.`, "success");
+    pushToast("Edit Massal Sukses", `${targetIds.size} baris diperbarui · ${dedup.removedCount} ganda dihapus.`, "success");
   };
 
   const applyMassFormat = async (e) => {
@@ -1444,11 +1382,12 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       next.updatedAt = witaNow;
       return normalizeKpmRow(next);
     });
-    safeSetStorage("ebukbes_kpm", JSON.stringify(updatedRows));
-    onLocalSync?.({ kpmList: updatedRows });
-    await syncRowsToFirebase(updatedRows, null, []);
+    const dedup = deduplicateRowsAuto(updatedRows, columns);
+    safeSetStorage("ebukbes_kpm", JSON.stringify(dedup.uniqueRows));
+    onLocalSync?.({ kpmList: dedup.uniqueRows });
+    await syncRowsToFirebase(dedup.uniqueRows, null, dedup.removedIds);
     setFormatModalOpen(false);
-    pushToast("Format Massal Sukses", `${targetIds.size} baris diformat.`, "success");
+    pushToast("Format Massal Sukses", `${targetIds.size} baris diformat · ${dedup.removedCount} ganda dihapus.`, "success");
   };
 
   const handleExcelUpload = async (e) => {
@@ -1497,20 +1436,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
       await syncRowsToFirebase(uploadResult.rows, mergedExtra, []);
 
-      const rejectedTotal = uploadResult.rejectedNikCount + uploadResult.rejectedKkNamaCount;
-      const detail = [
-        `${uploadResult.insertedCount} masuk`,
-        rejectedTotal > 0
-          ? `${rejectedTotal} ditolak (NIK: ${uploadResult.rejectedNikCount}, KK+Nama: ${uploadResult.rejectedKkNamaCount})`
-          : null,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-
       pushToast(
-        rejectedTotal > 0 && uploadResult.insertedCount === 0 ? "Upload Ditolak" : "Import Excel Selesai",
-        detail,
-        rejectedTotal > 0 && uploadResult.insertedCount === 0 ? "error" : "success"
+        "Import Excel Selesai",
+        `${uploadResult.insertedCount} masuk · ${uploadResult.rejectedNikCount} ganda dihapus otomatis.`,
+        "success"
       );
     } catch (err) {
       pushToast("Gagal Impor", err.message, "error");
@@ -1674,12 +1603,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
               {isCrudUnlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
               {isCrudUnlocked ? "Admin Aktif" : "Mode View"}
             </button>
-            {duplicateInfo.duplicateCount > 0 && (
-              <span className="px-2.5 py-1 rounded-xl text-[11px] font-extrabold bg-yellow-400 text-slate-950 inline-flex items-center gap-1">
-                <AlertTriangle className="w-3.5 h-3.5" />
-                {duplicateInfo.duplicateCount} Data Ganda (Kuning)
-              </span>
-            )}
             {(loadingDb || busySync) && <span className="text-xs text-cyan-300 font-normal">· Sinkronisasi...</span>}
           </h2>
           <p className="text-[11px] sm:text-xs text-blue-200/80 truncate">
@@ -1688,22 +1611,13 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
 
         <div className="flex flex-wrap gap-1.5 sm:gap-2 shrink-0">
-          {duplicateInfo.removableCount > 0 && (
-            <button
-              type="button"
-              onClick={handleDeleteDuplicateRows}
-              className="px-3 py-2 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 shadow-lg"
-            >
-              <Trash2 className="w-4 h-4" /> Hapus Data Ganda ({duplicateInfo.removableCount})
-            </button>
-          )}
           {isCrudUnlocked && (
             <>
               <button type="button" onClick={openCreate} className="btn-orange-gloss px-3 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5">
                 <Plus className="w-4 h-4" /> Tambah KPM
               </button>
               <button type="button" onClick={handleDeduplicateNow} className="px-3 py-2 rounded-xl bg-teal-600/85 hover:bg-teal-500 text-white text-xs font-semibold inline-flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4" /> Cek Anti-Ganda
+                <ShieldCheck className="w-4 h-4" /> Bersihkan Ganda
               </button>
               <button type="button" onClick={() => { setBulkScope(selectedIds.length > 0 ? "SELECTED" : "FILTERED"); setBulkModalOpen(true); }} className="px-3 py-2 rounded-xl bg-indigo-600/85 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5">
                 <Layers className="w-4 h-4" /> Edit Massal
@@ -1734,25 +1648,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           </button>
         </div>
       </div>
-
-      {/* Banner Peringatan Data Ganda */}
-      {duplicateInfo.duplicateCount > 0 && (
-        <div className="p-3 rounded-2xl bg-yellow-400/20 border border-yellow-300/60 flex flex-wrap items-center justify-between gap-2 text-xs text-yellow-100">
-          <div className="flex items-center gap-2 font-semibold">
-            <AlertTriangle className="w-4 h-4 text-yellow-300 shrink-0" />
-            <span>
-              Terdeteksi <b>{duplicateInfo.duplicateCount}</b> baris data ganda (berwarna kuning; <b>{duplicateInfo.removableCount}</b> baris duplikat siap dihapus).
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={handleDeleteDuplicateRows}
-            className="px-3.5 py-1.5 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-extrabold inline-flex items-center gap-1.5"
-          >
-            <Trash2 className="w-3.5 h-3.5" /> Hapus Data Ganda
-          </button>
-        </div>
-      )}
 
       {isCrudUnlocked && selectedIds.length > 0 && (
         <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1915,38 +1810,17 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
             <tbody className="divide-y divide-blue-200/10">
               {paginatedRows.map((row, idx) => {
                 const checked = isCrudUnlocked && selectedSet.has(String(row.id));
-                const isDuplicate = duplicateInfo.duplicateIds.has(String(row.id));
-
-                const rowBg = isDuplicate
-                  ? "bg-yellow-400/35 hover:bg-yellow-400/45"
-                  : checked
-                  ? "bg-[#2C2A18]"
-                  : "bg-[#091D3D]";
-
-                const stickyFrozenBg = isDuplicate
-                  ? "bg-yellow-500/45"
-                  : checked
-                  ? "bg-[#2C2A18]"
-                  : "bg-[#0C254F]";
+                const rowBg = checked ? "bg-[#2C2A18]" : "bg-[#091D3D]";
+                const stickyFrozenBg = checked ? "bg-[#2C2A18]" : "bg-[#0C254F]";
 
                 return (
-                  <tr
-                    key={row.id}
-                    title={isDuplicate ? `DATA GANDA: ${duplicateInfo.duplicateReasons.get(String(row.id)) || ""}` : undefined}
-                    className={`transition ${
-                      isDuplicate
-                        ? "bg-yellow-400/35 hover:bg-yellow-400/45"
-                        : checked
-                        ? "bg-amber-500/15"
-                        : "hover:bg-blue-500/15"
-                    }`}
-                  >
+                  <tr key={row.id} className={`transition ${checked ? "bg-amber-500/15" : "hover:bg-blue-500/15"}`}>
                     {isCrudUnlocked && (
-                      <td style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }} className={`p-2.5 sticky z-20 border-r ${isDuplicate ? "border-yellow-300/60" : "border-blue-300/10"} ${rowBg}`}>
+                      <td style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }} className={`p-2.5 sticky z-20 border-r border-blue-300/10 ${rowBg}`}>
                         <button type="button" onClick={() => toggleSelectRow(row.id)}>{checked ? <CheckSquare className="w-4 h-4 text-amber-300" /> : <Square className="w-4 h-4 text-blue-200" />}</button>
                       </td>
                     )}
-                    <td style={{ width: NO_COL_WIDTH, minWidth: NO_COL_WIDTH, left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0 }} className={`p-2.5 sticky z-20 border-r ${isDuplicate ? "border-yellow-300/60 text-yellow-100 font-extrabold" : "border-blue-300/10 text-blue-200/70"} ${rowBg}`}>
+                    <td style={{ width: NO_COL_WIDTH, minWidth: NO_COL_WIDTH, left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0 }} className={`p-2.5 sticky z-20 border-r border-blue-300/10 text-blue-200/70 ${rowBg}`}>
                       {pageStartIdx + idx + 1}
                     </td>
                     {effectiveDisplayColumns.map((col) => {
@@ -1962,19 +1836,14 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                           ? parseChecklistValues(rawVal).join(", ") || "-"
                           : String(rawVal);
 
-                      const isGraduasiCol =
-                        col === "KET GRADUASI" || col === "KET. GRADUASI";
-                      const isGraduasiRedCell =
-                        isGraduasiCol && isGraduasiTextEligible(displayVal);
-
+                      const isGraduasiCol = col === "KET GRADUASI" || col === "KET. GRADUASI";
+                      const isGraduasiRedCell = isGraduasiCol && isGraduasiTextEligible(displayVal);
                       const isFrozen = frozenSet.has(col);
                       const colW = getResponsiveColWidth(col);
                       const isEditableName = col === "NAMA" || col === "NAMA KEPALA KELUARGA";
 
                       const cellColorClass = isGraduasiRedCell
                         ? "bg-red-600 text-white font-extrabold border-red-300/70"
-                        : isDuplicate
-                        ? "text-yellow-50 font-semibold"
                         : isEditableName
                         ? "font-semibold text-white"
                         : "text-blue-50/90";
@@ -1986,17 +1855,13 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                           className={`p-2.5 whitespace-nowrap ${
                             isFrozen
                               ? `sticky z-20 border-r shadow-[2px_0_8px_rgba(2,6,23,0.5)] ${
-                                  isGraduasiRedCell
-                                    ? "border-red-300/70 bg-red-600"
-                                    : isDuplicate
-                                    ? `border-yellow-300/60 ${stickyFrozenBg}`
-                                    : `border-amber-400/35 ${stickyFrozenBg}`
+                                  isGraduasiRedCell ? "border-red-300/70 bg-red-600" : `border-amber-400/35 ${stickyFrozenBg}`
                                 }`
                               : ""
                           } ${cellColorClass}`}
                         >
                           {isEditableName ? (
-                            <button type="button" onClick={() => openEdit(row)} className={`text-left font-semibold underline underline-offset-4 hover:text-amber-300 ${isDuplicate ? "text-yellow-100" : "text-white"}`}>
+                            <button type="button" onClick={() => openEdit(row)} className="text-left font-semibold underline underline-offset-4 hover:text-amber-300 text-white">
                               {displayVal}
                             </button>
                           ) : (
@@ -2006,7 +1871,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                       );
                     })}
                     {isCrudUnlocked && (
-                      <td className={`p-2.5 border-l whitespace-nowrap ${isDuplicate ? "border-yellow-300/60" : "border-blue-300/15"} ${rowBg} ${isCompactViewport ? "" : "sticky right-0 z-20"}`}>
+                      <td className={`p-2.5 border-l border-blue-300/15 whitespace-nowrap ${rowBg} ${isCompactViewport ? "" : "sticky right-0 z-20"}`}>
                         <div className="flex items-center gap-1.5">
                           <button type="button" onClick={() => openEdit(row)} className="p-1.5 rounded-lg bg-blue-500/30 hover:bg-blue-500/50 text-blue-100"><Pencil className="w-3.5 h-3.5" /></button>
                           <button type="button" onClick={() => deleteRecord(row.id)} className="p-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/35 text-orange-300"><Trash2 className="w-3.5 h-3.5" /></button>
