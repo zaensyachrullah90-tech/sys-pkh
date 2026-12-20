@@ -341,13 +341,6 @@ export function getRowPengurus(row) {
   return normalizePersonName(getKpmCellValue(row, "NAMA PENGURUS") || "");
 }
 
-/**
- * Mengembalikan daftar kunci identitas yang dimiliki baris (berurutan prioritas):
- * 1. NIK sama (jika >= 8 digit)
- * 2. NO KK + NAMA
- * 3. NO KK + ISTRI
- * 4. NO KK + PENGURUS
- */
 export function getRowIdentityKeys(row, fallbackIdx = 0) {
   const keys = [];
   const nik = getRowNik(row);
@@ -392,12 +385,6 @@ function mergeEmptyFields(primary, secondary) {
   return merged;
 }
 
-/**
- * Mesin anti-ganda canggih:
- * - Cek NIK sama, jika tidak ada NIK -> NO KK + NAMA, jika tidak ada -> NO KK + ISTRI, jika tidak ada -> NO KK + PENGURUS.
- * - Juga mendeteksi benturan silang antar kunci identitas.
- * - Menghapus otomatis seluruh duplikat, menyisakan 1 data terbaik (dengan pengisian field kosong dari duplikat).
- */
 export function deduplicateRowsAuto(rows = [], activeColumns = []) {
   const list = Array.isArray(rows) ? rows : [];
   const keyToIndex = new Map();
@@ -563,6 +550,15 @@ export function calculateAutoAge(row, getCellValue = getKpmCellValue) {
 }
 
 export function calculateMasaKepesertaan(row, getCellValue = getKpmCellValue) {
+  const directRaw = String(getCellValue(row, "MASA KEPESERTAAN") || "").trim();
+  const directMatch = directRaw.match(/(\d+(?:[.,]\d+)?)/);
+  if (directMatch) {
+    const years = Number(directMatch[1].replace(",", "."));
+    if (Number.isFinite(years) && years >= 0 && years <= 50) {
+      return { years, text: `${years} TAHUN` };
+    }
+  }
+
   const kohorRaw = String(getCellValue(row, "KOHOR") || "").trim();
   const matchYear = kohorRaw.match(/\b(20\d{2}|19\d{2})\b/);
   if (!matchYear) return { years: null, text: "" };
@@ -571,26 +567,61 @@ export function calculateMasaKepesertaan(row, getCellValue = getKpmCellValue) {
   return { years: diff, text: `${diff} TAHUN` };
 }
 
+function hasRestrictedComponent(komponenText) {
+  const k = String(komponenText || "").toUpperCase();
+  return (
+    k.includes("LANSIA") ||
+    k.includes("DISABILITAS") ||
+    k.includes("DISABIL") ||
+    k.includes("CACAT")
+  );
+}
+
 export function calculateKetGraduasi(row, getCellValue = getKpmCellValue, masaTahun) {
   const komponen = String(getCellValue(row, "KOMPONEN") || "").toUpperCase();
   const ketEkonomi = String(getCellValue(row, "KET EKONOMI") || "").toUpperCase();
+  const graduasiHeader = String(getCellValue(row, "GRADUASI") || "").toUpperCase().trim();
 
-  const hasLansia = komponen.includes("LANSIA");
-  const hasDisabilitas =
-    komponen.includes("DISABILITAS") ||
-    komponen.includes("DISABILI") ||
-    komponen.includes("CACAT");
-
-  if (hasLansia || hasDisabilitas) return "TIDAK BISA DI GRADUASI";
-
-  const isMampu =
+  const isEkonomiMampu =
     ketEkonomi.includes("MAMPU") &&
     !ketEkonomi.includes("TIDAK MAMPU") &&
     !ketEkonomi.includes("BELUM MAMPU") &&
     !ketEkonomi.includes("KURANG MAMPU");
 
-  if (isMampu) return "BISA DI GRADUASI (MAMPU)";
-  if (masaTahun !== null && masaTahun > 5) return "BISA DI GRADUASI (> 5 TAHUN)";
+  // 1. Jika ekonomi mampu -> abaikan semuanya dan langsung BISA DI GRADUASI
+  if (isEkonomiMampu) {
+    return "BISA DI GRADUASI";
+  }
+
+  const restricted = hasRestrictedComponent(komponen);
+
+  // 2. Jika tahun kepesertaan ada -> cek > 5 tahun dan tidak ada komponen lansia/disabilitas
+  const parsedMasa =
+    typeof masaTahun === "number" && Number.isFinite(masaTahun)
+      ? masaTahun
+      : calculateMasaKepesertaan(row, getCellValue).years;
+
+  if (parsedMasa !== null) {
+    if (parsedMasa > 5 && !restricted) {
+      return "BISA DI GRADUASI";
+    }
+    return "BELUM BISA DI GRADUASI";
+  }
+
+  // 3. Jika tahun kepesertaan belum ada -> cek header GRADUASI (kosong abaikan; PPSE/MANDIRI/ALAMI + tanpa lansia/disabil)
+  if (!graduasiHeader) {
+    return "BELUM BISA DI GRADUASI";
+  }
+
+  const hasGraduasiKeyword =
+    graduasiHeader.includes("PPSE") ||
+    graduasiHeader.includes("MANDIRI") ||
+    graduasiHeader.includes("ALAMI");
+
+  if (hasGraduasiKeyword && !restricted) {
+    return "BISA DI GRADUASI";
+  }
+
   return "BELUM BISA DI GRADUASI";
 }
 
