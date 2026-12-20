@@ -595,23 +595,32 @@ export function calculateKetGraduasi(row, getCellValue = getKpmCellValue, masaTa
       ? masaTahun
       : calculateMasaKepesertaan(row, getCellValue).years;
 
-  // 1. Jika ekonomi mampu -> langsung BISA DI GRADUASI + keterangan alasan
+  // 1. Jika status ekonomi MAMPU -> BISA DI GRADUASI (meskipun lansia/disabilitas atau <= 5 tahun)
   if (isEkonomiMampu) {
-    if (parsedMasa !== null && parsedMasa > 5 && !restricted) {
-      return "BISA DI GRADUASI (> 5 TAHUN + EKONOMI MAMPU)";
+    if (parsedMasa !== null && parsedMasa <= 5 && restricted) {
+      return "BISA DI GRADUASI (EKONOMI MAMPU, <= 5 TAHUN & LANSIA/DISABILITAS)";
+    }
+    if (parsedMasa !== null && parsedMasa <= 5) {
+      return "BISA DI GRADUASI (EKONOMI MAMPU, <= 5 TAHUN)";
+    }
+    if (restricted) {
+      return "BISA DI GRADUASI (EKONOMI MAMPU, LANSIA/DISABILITAS)";
     }
     return "BISA DI GRADUASI (EKONOMI MAMPU)";
   }
 
-  // 2. Jika tahun kepesertaan ada -> cek > 5 tahun dan tidak ada komponen lansia/disabilitas
+  // 2. Jika tahun kepesertaan ada:
+  //    - > 5 tahun + ADA lansia/disabilitas => TIDAK BISA DI GRADUASI
+  //    - > 5 tahun + TIDAK ada lansia/disabilitas => BISA DI GRADUASI
+  //    - <= 5 tahun => BELUM BISA DI GRADUASI
   if (parsedMasa !== null) {
-    if (parsedMasa > 5 && !restricted) {
+    if (parsedMasa > 5) {
+      if (restricted) {
+        return "TIDAK BISA DI GRADUASI (> 5 TAHUN, ADA KOMPONEN LANSIA/DISABILITAS)";
+      }
       return "BISA DI GRADUASI (> 5 TAHUN)";
     }
-    if (parsedMasa > 5 && restricted) {
-      return "BELUM BISA DI GRADUASI (> 5 TAHUN, ADA KOMPONEN LANSIA/DISABILITAS)";
-    }
-    if (parsedMasa <= 5 && restricted) {
+    if (restricted) {
       return "BELUM BISA DI GRADUASI (<= 5 TAHUN, ADA KOMPONEN LANSIA/DISABILITAS)";
     }
     return "BELUM BISA DI GRADUASI (<= 5 TAHUN)";
@@ -635,7 +644,7 @@ export function calculateKetGraduasi(row, getCellValue = getKpmCellValue, masaTa
   }
 
   if (hasGraduasiKeyword && restricted) {
-    return "BELUM BISA DI GRADUASI (ADA KOMPONEN LANSIA/DISABILITAS)";
+    return "TIDAK BISA DI GRADUASI (GRADUASI TERISI, ADA KOMPONEN LANSIA/DISABILITAS)";
   }
 
   return "BELUM BISA DI GRADUASI (BELUM MEMENUHI SYARAT)";
@@ -719,3 +728,4 @@ export function processExcelUploadWithRules(
     rejectedSamples: [],
   };
 }
+```[cite: 1]
