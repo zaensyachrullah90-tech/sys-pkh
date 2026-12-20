@@ -14,6 +14,12 @@ import {
   Loader2,
 } from "lucide-react";
 import { exportRowsToExcel, exportRowsToCSV } from "../services/excelService";
+import {
+  calculateKetGraduasi,
+  calculateMasaKepesertaan,
+  getKpmCellValue,
+  getKpmDesaValue,
+} from "../utils/kpmAutoFormula";
 
 const NOTES_CACHE_KEY = "ebukbes_graduasi_notes_v1";
 
@@ -44,6 +50,54 @@ function getField(row, keys = []) {
     }
   }
   return "";
+}
+
+function resolveDesaGraduasi(row) {
+  const fromUtil = getKpmDesaValue(row);
+  if (fromUtil) return String(fromUtil).trim().toUpperCase();
+
+  const direct = getField(row, [
+    "DESA/KELURAHAN",
+    "KELURAHAN/DESA",
+    "DESA",
+    "KELURAHAN",
+    "NAMA DESA",
+    "NAMA KELURAHAN",
+    "KAMPUNG",
+    "desa",
+    "kelurahan",
+    "namaDesa",
+  ]);
+  if (direct) return direct.toUpperCase();
+
+  for (const [k, v] of Object.entries(row || {})) {
+    if (v === undefined || v === null || String(v).trim() === "") continue;
+    const nk = normalizeKey(k);
+    if (nk.includes("desa") || nk.includes("kelurahan") || nk.includes("kampung")) {
+      return String(v).trim().toUpperCase();
+    }
+  }
+  return "-";
+}
+
+function resolveKetGraduasi(row) {
+  const direct = getField(row, [
+    "KET GRADUASI",
+    "KET. GRADUASI",
+    "KETERANGAN GRADUASI",
+    "CATATAN GRADUASI",
+    "ketGraduasi",
+  ]);
+  if (direct) return direct.toUpperCase();
+
+  const fromKpm = getKpmCellValue(row, "KET GRADUASI");
+  if (fromKpm !== undefined && fromKpm !== null && String(fromKpm).trim() !== "") {
+    return String(fromKpm).trim().toUpperCase();
+  }
+
+  const { years } = calculateMasaKepesertaan(row, getKpmCellValue);
+  const computed = calculateKetGraduasi(row, getKpmCellValue, years);
+  return computed ? String(computed).trim().toUpperCase() : "-";
 }
 
 function isGraduasiHeader(header = "") {
@@ -232,8 +286,7 @@ export default function Graduasi({
       });
       const istri = istriFromRow || getField(istriFromArt, ["NAMA", "nama"]) || "-";
 
-      const desa =
-        getField(row, ["DESA/KELURAHAN", "KELURAHAN/DESA", "desa", "kelurahan"]) || "-";
+      const desa = resolveDesaGraduasi(row);
 
       const gradMatch = (Array.isArray(graduasiList) ? graduasiList : []).find((g) => {
         const gKey = getRowStorageKey(g, -1);
@@ -251,6 +304,8 @@ export default function Graduasi({
         "graduasiStatus",
       ]);
 
+      const ketGraduasi = resolveKetGraduasi(row);
+
       return {
         ...row,
         _gradMatchKeterangan: gradMatch ? getField(gradMatch, ["KETERANGAN", "keterangan"]) : "",
@@ -261,6 +316,7 @@ export default function Graduasi({
         _istri: istri,
         _desa: desa,
         _graduasi: graduasiVal,
+        _ketGraduasi: ketGraduasi,
       };
     });
   }, [kpmList, graduasiList, anggotaList]);
@@ -277,7 +333,7 @@ export default function Graduasi({
 
   const wilayahOptions = useMemo(() => {
     const setW = new Set(
-      summary.list.map((r) => (r._desa || "LAINNYA").toUpperCase())
+      summary.list.map((r) => (r._desa && r._desa !== "-" ? r._desa : "LAINNYA").toUpperCase())
     );
     return ["SEMUA", ...Array.from(setW).sort((a, b) => a.localeCompare(b, "id"))];
   }, [summary.list]);
@@ -312,8 +368,10 @@ export default function Graduasi({
         nik: row._nik,
         noKK: row._noKK,
         namaKepalaKeluarga: row._kepalaKeluarga,
-        kategoriGraduasi: row.kategoriGraduasi,
+        desa: row._desa,
         graduasi: row._graduasi,
+        ketGraduasi: row._ketGraduasi,
+        kategoriGraduasi: row.kategoriGraduasi,
         keterangan: value,
         updatedAt: new Date().toISOString(),
       });
@@ -327,13 +385,13 @@ export default function Graduasi({
         setSavedKey((cur) => (cur === key ? null : cur));
       }, 1800);
       onNotify?.(
-        "Keterangan Tersimpan",
-        `Keterangan ${row._kepalaKeluarga} diperbarui.`
+        "Catatan Tersimpan",
+        `Catatan ${row._kepalaKeluarga} diperbarui.`
       );
     } catch {
       onNotify?.(
         "Cache Lokal",
-        "Keterangan disimpan lokal; akan sinkron saat koneksi pulih."
+        "Catatan disimpan lokal; akan sinkron saat koneksi pulih."
       );
     } finally {
       setSavingKey(null);
@@ -349,7 +407,7 @@ export default function Graduasi({
     return summary.list.filter((r) => {
       const okKat =
         kategoriFilter === "SEMUA" || r.kategoriGraduasi === kategoriFilter;
-      const wil = (r._desa || "LAINNYA").toUpperCase();
+      const wil = (r._desa && r._desa !== "-" ? r._desa : "LAINNYA").toUpperCase();
       const okWil = wilayahFilter === "SEMUA" || wil === wilayahFilter;
       const ket = getKeteranganValue(r);
       const hay = [
@@ -359,6 +417,7 @@ export default function Graduasi({
         r._istri,
         r._desa,
         r._graduasi,
+        r._ketGraduasi,
         r.kategoriGraduasi,
         ket,
       ]
@@ -384,7 +443,8 @@ export default function Graduasi({
       "DESA/KELURAHAN",
       "GRADUASI",
       "KATEGORI GRADUASI",
-      "KETERANGAN",
+      "KET GRADUASI",
+      "CATATAN MANUAL",
     ],
     []
   );
@@ -399,7 +459,8 @@ export default function Graduasi({
         "DESA/KELURAHAN": r._desa,
         GRADUASI: r._graduasi || "-",
         "KATEGORI GRADUASI": r.kategoriGraduasi,
-        KETERANGAN: getKeteranganValue(r),
+        "KET GRADUASI": r._ketGraduasi || "-",
+        "CATATAN MANUAL": getKeteranganValue(r),
       })),
     [filteredRows, draftNotes, notesMap]
   );
@@ -419,6 +480,7 @@ export default function Graduasi({
             <td>${r._desa}</td>
             <td>${r._graduasi || "-"}</td>
             <td>${r.kategoriGraduasi}</td>
+            <td>${r._ketGraduasi || "-"}</td>
             <td>${getKeteranganValue(r) || "-"}</td>
           </tr>`
       )
@@ -429,7 +491,7 @@ export default function Graduasi({
       </head><body>
       <h3>Rekap KPM Graduasi (${filteredRows.length} Data)</h3>
       <p>Total: ${summary.total} | PPSE: ${summary.ppse} | Mandiri: ${summary.mandiri} | Alami: ${summary.alami} | Lainnya: ${summary.lainnya}</p>
-      <table><thead><tr><th>NO</th><th>NO KK</th><th>NIK</th><th>NAMA KEPALA KELUARGA</th><th>ISTRI</th><th>DESA/KELURAHAN</th><th>GRADUASI</th><th>KATEGORI</th><th>KETERANGAN</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+      <table><thead><tr><th>NO</th><th>NO KK</th><th>NIK</th><th>NAMA KEPALA KELUARGA</th><th>ISTRI</th><th>DESA/KELURAHAN</th><th>GRADUASI</th><th>KATEGORI</th><th>KET GRADUASI</th><th>CATATAN MANUAL</th></tr></thead><tbody>${rowsHtml}</tbody></table>
       <script>window.onload=()=>window.print();</script></body></html>
     `);
     win.document.close();
@@ -440,6 +502,14 @@ export default function Graduasi({
     if (kategori === "MANDIRI") return "bg-emerald-500/20 text-emerald-200 border-emerald-400/35";
     if (kategori === "ALAMI") return "bg-sky-500/20 text-sky-200 border-sky-400/35";
     return "bg-amber-400/20 text-amber-200 border-amber-400/35";
+  };
+
+  const ketGraduasiTone = (ket) => {
+    const u = String(ket || "").toUpperCase();
+    if (u.startsWith("BISA DI GRADUASI") || u.startsWith("BISA GRADUASI")) {
+      return "bg-red-600/90 text-white border-red-300/60 font-bold";
+    }
+    return "bg-slate-800/80 text-blue-100/90 border-white/15";
   };
 
   const cardRing = (kat) =>
@@ -454,7 +524,7 @@ export default function Graduasi({
             Graduasi KPM
           </h2>
           <p className="text-xs text-blue-200/80">
-            Diambil langsung dari header <b>GRADUASI</b> pada Data KPM (yang kosong tidak diambil). Hanya <b>KETERANGAN</b> yang diisi manual.
+            Mengambil <b>DESA/KELURAHAN</b>, <b>GRADUASI</b>, dan <b>KET GRADUASI</b> dari Data KPM (kosong tidak diambil). Kolom kanan untuk catatan manual.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -573,7 +643,7 @@ export default function Graduasi({
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari NO KK, NIK, kepala keluarga, istri, desa, graduasi, atau keterangan..."
+            placeholder="Cari NO KK, NIK, kepala keluarga, istri, desa, graduasi, ket graduasi, atau catatan..."
             className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
           />
         </div>
@@ -601,7 +671,7 @@ export default function Graduasi({
         </select>
       </div>
 
-      {/* Tabel Rapi (Tanpa Tulisan Turun ke Bawah) */}
+      {/* Tabel Rapi */}
       <div className="rounded-2xl border border-cyan-400/20 overflow-x-auto bg-[#091D3D]">
         <table className="w-full text-left text-xs border-collapse whitespace-nowrap">
           <thead className="bg-[#0A244D] text-amber-200 uppercase text-[10px]">
@@ -614,8 +684,9 @@ export default function Graduasi({
               <th className="px-3 py-2.5 border-b border-blue-300/15">DESA/KELURAHAN</th>
               <th className="px-3 py-2.5 border-b border-blue-300/15">GRADUASI</th>
               <th className="px-3 py-2.5 border-b border-blue-300/15">KATEGORI</th>
+              <th className="px-3 py-2.5 border-b border-blue-300/15">KET GRADUASI</th>
               <th className="px-3 py-2.5 border-b border-blue-300/15 min-w-[260px]">
-                KETERANGAN (MANUAL)
+                CATATAN (MANUAL)
               </th>
             </tr>
           </thead>
@@ -637,10 +708,10 @@ export default function Graduasi({
                   <td className="px-3 py-2 text-blue-100/90 max-w-[180px] truncate" title={row._istri}>
                     {row._istri}
                   </td>
-                  <td className="px-3 py-2 max-w-[180px] truncate" title={row._desa}>
+                  <td className="px-3 py-2 font-medium text-cyan-200 max-w-[190px] truncate" title={row._desa}>
                     {row._desa}
                   </td>
-                  <td className="px-3 py-2 text-blue-100/90 max-w-[200px] truncate" title={row._graduasi}>
+                  <td className="px-3 py-2 text-blue-100/90 max-w-[180px] truncate" title={row._graduasi}>
                     {row._graduasi || "-"}
                   </td>
                   <td className="px-3 py-2">
@@ -650,6 +721,16 @@ export default function Graduasi({
                       )}`}
                     >
                       {row.kategoriGraduasi}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2">
+                    <span
+                      className={`px-2 py-0.5 rounded-lg text-[10px] border inline-block ${ketGraduasiTone(
+                        row._ketGraduasi
+                      )}`}
+                      title={row._ketGraduasi}
+                    >
+                      {row._ketGraduasi || "-"}
                     </span>
                   </td>
                   <td className="px-3 py-2">
@@ -663,7 +744,7 @@ export default function Graduasi({
                         onKeyDown={(e) => {
                           if (e.key === "Enter") handleSaveKeterangan(row);
                         }}
-                        placeholder="Isi keterangan..."
+                        placeholder="Isi catatan..."
                         className="w-48 px-2.5 py-1.5 rounded-lg bg-[#071936] border border-cyan-400/30 text-xs text-white focus:outline-none focus:border-amber-400"
                       />
                       <button
@@ -688,7 +769,7 @@ export default function Graduasi({
             {filteredRows.length === 0 && (
               <tr>
                 <td
-                  colSpan={9}
+                  colSpan={10}
                   className="px-4 py-6 text-center text-blue-200/70"
                 >
                   Belum ada data KPM yang memiliki isi pada header GRADUASI.
