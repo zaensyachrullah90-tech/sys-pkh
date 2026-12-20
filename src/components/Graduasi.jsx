@@ -19,6 +19,7 @@ import {
   calculateMasaKepesertaan,
   getKpmCellValue,
   getKpmDesaValue,
+  isGraduasiTextEligible,
 } from "../utils/kpmAutoFormula";
 
 const NOTES_CACHE_KEY = "ebukbes_graduasi_notes_v1";
@@ -81,7 +82,29 @@ function resolveDesaGraduasi(row) {
   return "-";
 }
 
+function isValidKetGraduasiString(val) {
+  const s = String(val ?? "").trim();
+  if (!s || s === "-") return false;
+  // Tolak nilai yang hanya berupa angka tahun (mis. "2026") dari pergeseran kolom
+  if (/^(19|20)\d{2}$/.test(s)) return false;
+  const u = s.toUpperCase();
+  return (
+    u.includes("GRADUASI") ||
+    u.includes("MAMPU") ||
+    u.includes("TAHUN") ||
+    u.includes("LANSIA") ||
+    u.includes("DISABIL") ||
+    u.includes("PPSE") ||
+    u.includes("MANDIRI") ||
+    u.includes("ALAMI") ||
+    u.includes("SYARAT")
+  );
+}
+
 function resolveKetGraduasi(row) {
+  const { years } = calculateMasaKepesertaan(row, getKpmCellValue);
+  const computed = calculateKetGraduasi(row, getKpmCellValue, years);
+
   const direct = getField(row, [
     "KET GRADUASI",
     "KET. GRADUASI",
@@ -89,15 +112,15 @@ function resolveKetGraduasi(row) {
     "CATATAN GRADUASI",
     "ketGraduasi",
   ]);
-  if (direct) return String(direct).trim();
+  if (isValidKetGraduasiString(direct)) {
+    return String(direct).trim();
+  }
 
   const fromKpm = getKpmCellValue(row, "KET GRADUASI");
-  if (fromKpm !== undefined && fromKpm !== null && String(fromKpm).trim() !== "") {
+  if (isValidKetGraduasiString(fromKpm)) {
     return String(fromKpm).trim();
   }
 
-  const { years } = calculateMasaKepesertaan(row, getKpmCellValue);
-  const computed = calculateKetGraduasi(row, getKpmCellValue, years);
   return computed ? String(computed).trim() : "-";
 }
 
@@ -691,8 +714,7 @@ export default function Graduasi({
   };
 
   const ketGraduasiTone = (ket) => {
-    const u = String(ket || "").toUpperCase();
-    if (u.startsWith("BISA DI GRADUASI") || u.startsWith("BISA GRADUASI")) {
+    if (isGraduasiTextEligible(ket)) {
       return "bg-red-600/90 text-white border-red-300/60 font-bold";
     }
     return "bg-slate-800/80 text-blue-100/90 border-white/15";
@@ -1026,3 +1048,4 @@ export default function Graduasi({
     </div>
   );
 }
+```[cite: 2, 3, 4]
