@@ -393,6 +393,7 @@ function chunkArray(arr, size = 300) {
 
 function getColumnWidth(col) {
   const c = String(col || "").toUpperCase();
+  if (c === "KET GRADUASI" || c === "KET. GRADUASI") return 340;
   if (c === "NAMA" || c === "NAMA KEPALA KELUARGA" || c === "ALAMAT") return 210;
   if (c === "NO KK" || c === "NIK" || c === "NIK PENGURUS PKH" || c === "NO REK") return 165;
   if (c === "DESA/KELURAHAN" || c === "KECAMATAN" || c === "KABUPATEN") return 155;
@@ -881,8 +882,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const getResponsiveColWidth = (col) => {
     const base = getColumnWidth(col);
-    if (isMobilePortrait) return Math.min(base, 148);
-    if (isMobileLandscape) return Math.min(base, 165);
+    if (isMobilePortrait) return Math.min(base, 260);
+    if (isMobileLandscape) return Math.min(base, 300);
     return base;
   };
 
@@ -1505,7 +1506,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       .map(
         (row, idx) =>
           `<tr><td>${idx + 1}</td>${printCols
-            .map((c) => `<td>${escapeHtml(getKpmCellValue(row, c) || "-")}</td>`)
+            .map((c) => {
+              const autoVal = computeAutoFormulaValue(row, c, getKpmCellValue);
+              const val = autoVal !== null && autoVal !== "" ? autoVal : getKpmCellValue(row, c);
+              return `<td>${escapeHtml(val || "-")}</td>`;
+            })
             .join("")}</tr>`
       )
       .join("");
@@ -2276,9 +2281,12 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                       {pageStartIdx + idx + 1}
                     </td>
                     {effectiveDisplayColumns.map((col) => {
+                      const isGraduasiCol = col === "KET GRADUASI" || col === "KET. GRADUASI";
                       const autoVal = computeAutoFormulaValue(row, col, getKpmCellValue);
                       const rawVal =
-                        autoVal !== null && autoVal !== ""
+                        isGraduasiCol && autoVal !== null && autoVal !== ""
+                          ? autoVal
+                          : autoVal !== null && autoVal !== ""
                           ? autoVal
                           : getKpmCellValue(row, col);
                       const cfg = fieldConfigs[col] || {};
@@ -2291,7 +2299,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                           ? parseChecklistValues(rawVal).join(", ") || "-"
                           : String(rawVal);
 
-                      const isGraduasiCol = col === "KET GRADUASI" || col === "KET. GRADUASI";
                       const isGraduasiRedCell =
                         isRowGraduasiMerah ||
                         (isGraduasiCol && isGraduasiTextEligible(displayVal));
@@ -2312,6 +2319,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                       return (
                         <td
                           key={col}
+                          title={displayVal}
                           style={{
                             width: colW,
                             minWidth: colW,
