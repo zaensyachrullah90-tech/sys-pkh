@@ -236,6 +236,29 @@ export function normalizeKpmRow(row = {}) {
   return out;
 }
 
+function normalizeKomponenLabel(rawLabel) {
+  const label = cleanKpmHeader(rawLabel).toUpperCase();
+  if (!label) return "";
+  if (
+    label === "LANISA" ||
+    label === "LANSYA" ||
+    label === "LANSIA" ||
+    label.startsWith("LANSIA") ||
+    label.startsWith("LANISA")
+  ) {
+    return "LANSIA";
+  }
+  if (
+    label.includes("DISABIL") ||
+    label.includes("DISABL") ||
+    label.includes("DIFABEL") ||
+    label.includes("CACAT")
+  ) {
+    return "DISABILITAS";
+  }
+  return label;
+}
+
 export function formatChecklistDisplay(rawVal) {
   const parts = Array.isArray(rawVal)
     ? rawVal
@@ -249,11 +272,12 @@ export function formatChecklistDisplay(rawVal) {
     const match = item.match(/^(\d+)\s+(.+)$/i);
     if (match) {
       const qty = Number(match[1]);
-      const label = cleanKpmHeader(match[2]).toUpperCase();
+      const label = normalizeKomponenLabel(match[2]);
       if (!label) continue;
       counts.set(label, (counts.get(label) || 0) + (Number.isFinite(qty) && qty > 0 ? qty : 1));
     } else {
-      const label = item.toUpperCase();
+      const label = normalizeKomponenLabel(item);
+      if (!label) continue;
       counts.set(label, (counts.get(label) || 0) + 1);
     }
   }
@@ -264,7 +288,7 @@ export function formatChecklistDisplay(rawVal) {
 }
 
 export function getChecklistItemCount(checklistArr, opt) {
-  const target = cleanKpmHeader(opt).toUpperCase();
+  const target = normalizeKomponenLabel(opt);
   if (!target) return 0;
   let total = 0;
   for (const item of checklistArr || []) {
@@ -272,9 +296,9 @@ export function getChecklistItemCount(checklistArr, opt) {
     const m = s.match(/^(\d+)\s+(.+)$/i);
     if (m) {
       const qty = Number(m[1]);
-      const label = cleanKpmHeader(m[2]).toUpperCase();
+      const label = normalizeKomponenLabel(m[2]);
       if (label === target) total += Number.isFinite(qty) && qty > 0 ? qty : 1;
-    } else if (s.toUpperCase() === target) {
+    } else if (normalizeKomponenLabel(s) === target) {
       total += 1;
     }
   }
@@ -282,11 +306,11 @@ export function getChecklistItemCount(checklistArr, opt) {
 }
 
 export function setChecklistItemCount(checklistArr, opt, nextCount) {
-  const target = cleanKpmHeader(opt).toUpperCase();
+  const target = normalizeKomponenLabel(opt);
   const kept = (checklistArr || []).filter((item) => {
     const s = cleanKpmHeader(item);
     const m = s.match(/^(\d+)\s+(.+)$/i);
-    const label = cleanKpmHeader(m ? m[2] : s).toUpperCase();
+    const label = normalizeKomponenLabel(m ? m[2] : s);
     return label !== target;
   });
   const count = Math.max(0, Number(nextCount) || 0);
@@ -571,8 +595,12 @@ function hasRestrictedComponent(komponenText) {
   const k = String(komponenText || "").toUpperCase();
   return (
     k.includes("LANSIA") ||
+    k.includes("LANISA") ||
+    k.includes("LANSYA") ||
     k.includes("DISABILITAS") ||
     k.includes("DISABIL") ||
+    k.includes("DISABL") ||
+    k.includes("DIFABEL") ||
     k.includes("CACAT")
   );
 }
@@ -609,8 +637,8 @@ export function calculateKetGraduasi(row, getCellValue = getKpmCellValue, masaTa
     return "BISA DI GRADUASI (EKONOMI MAMPU)";
   }
 
-  // 2. Prioritas komponen LANSIA / DISABIL / DISABILITAS:
-  //    Jika ada komponen lansia/disabilitas, maka TIDAK BISA DI GRADUASI (meskipun > 5 tahun)
+  // 2. Prioritas komponen LANSIA / DISABIL / DISABILITAS (termasuk typo LANISA):
+  //    Jika ada komponen lansia/disabilitas dan ekonomi tidak MAMPU -> TIDAK BISA DI GRADUASI
   if (restricted) {
     if (parsedMasa !== null && parsedMasa > 5) {
       return "TIDAK BISA DI GRADUASI (> 5 TAHUN, ADA KOMPONEN LANSIA/DISABILITAS)";
@@ -696,8 +724,11 @@ export function isGraduasiTextEligible(text) {
 
 export function isGraduasiRowEligible(row, getCellValue = getKpmCellValue) {
   const autoKet = computeAutoFormulaValue(row, "KET GRADUASI", getCellValue);
+  if (autoKet) {
+    return isGraduasiTextEligible(autoKet);
+  }
   const rawKet = String(getCellValue(row, "KET GRADUASI") || "").toUpperCase();
-  return isGraduasiTextEligible(autoKet) || isGraduasiTextEligible(rawKet);
+  return isGraduasiTextEligible(rawKet);
 }
 
 export function processExcelUploadWithRules(
