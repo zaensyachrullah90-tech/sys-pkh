@@ -46,9 +46,9 @@ function getField(row, keys = []) {
   return "";
 }
 
-function isGraduasiOrEkonomiHeader(header = "") {
-  const lower = String(header).toLowerCase();
-  return lower.includes("graduasi") || lower.includes("ekonomi");
+function isGraduasiHeader(header = "") {
+  const nk = normalizeKey(header);
+  return nk === "graduasi" || nk === "statusgraduasi" || nk === "graduasistatus";
 }
 
 export function collectKpmGraduasiEkonomiHeaders(rows = [], extraColumns = []) {
@@ -58,7 +58,7 @@ export function collectKpmGraduasiEkonomiHeaders(rows = [], extraColumns = []) {
   const pushHeader = (rawKey) => {
     const key = String(rawKey || "").trim();
     if (!key || key === "id" || key.startsWith("_")) return;
-    if (!isGraduasiOrEkonomiHeader(key)) return;
+    if (!isGraduasiHeader(key)) return;
     const norm = normalizeKey(key);
     if (!norm || seen.has(norm)) return;
     seen.add(norm);
@@ -79,6 +79,7 @@ export function collectKpmGraduasiEkonomiHeaders(rows = [], extraColumns = []) {
     Object.keys(row).forEach(pushHeader);
   });
 
+  if (ordered.length === 0) ordered.push("GRADUASI");
   return ordered;
 }
 
@@ -97,47 +98,36 @@ function readCachedNotes() {
   }
 }
 
-export function classifyGraduasiRow(row, dynamicHeaders = []) {
-  const headers =
-    dynamicHeaders.length > 0
-      ? dynamicHeaders
-      : collectKpmGraduasiEkonomiHeaders([row]);
-
-  const gradHeaders = headers.filter((h) => String(h).toLowerCase().includes("graduasi"));
-  const candidateKeys = [
-    "kategoriGraduasi",
+export function classifyGraduasiRow(row) {
+  const raw = getField(row, [
     "GRADUASI",
     "graduasi",
-    "graduasiStatus",
     "STATUS GRADUASI",
-    "KET GRADUASI",
-    ...gradHeaders,
-    ...headers,
-  ];
-
-  const raw = candidateKeys
-    .map((k) => getField(row, [k]))
-    .filter(Boolean)
-    .join(" ")
-    .toUpperCase();
+    "graduasiStatus",
+  ])
+    .toUpperCase()
+    .trim();
 
   if (
-    !raw.trim() ||
+    !raw ||
     raw === "-" ||
     raw === "BELUM" ||
     raw === "BELUM GRADUASI" ||
     raw === "TIDAK" ||
-    raw === "NON GRADUASI"
+    raw === "NON GRADUASI" ||
+    raw === "KOSONG" ||
+    raw === "NULL"
   ) {
     return null;
   }
+
   if (raw.includes("PPSE")) return "PPSE";
   if (raw.includes("MANDIRI") || raw.includes("SEJAHTERA")) return "MANDIRI";
   if (raw.includes("ALAMI")) return "ALAMI";
   return "LAINNYA";
 }
 
-export function summarizeGraduasiRows(rows = [], dynamicHeaders = []) {
+export function summarizeGraduasiRows(rows = []) {
   let ppse = 0;
   let mandiri = 0;
   let alami = 0;
@@ -145,7 +135,7 @@ export function summarizeGraduasiRows(rows = [], dynamicHeaders = []) {
 
   const list = rows
     .map((row) => {
-      const kategori = classifyGraduasiRow(row, dynamicHeaders);
+      const kategori = classifyGraduasiRow(row);
       if (!kategori) return null;
       if (kategori === "PPSE") ppse += 1;
       else if (kategori === "MANDIRI") mandiri += 1;
@@ -214,23 +204,8 @@ export default function Graduasi({
   }, []);
 
   const enrichedSourceRows = useMemo(() => {
-    const baseRows = kpmList.length > 0 ? kpmList : graduasiList;
-    const extraGradRows =
-      kpmList.length > 0 && graduasiList.length > 0
-        ? graduasiList.filter((g) => {
-            const gId = String(g.id || "");
-            const gNik = getField(g, ["NIK", "nik"]);
-            const gKk = getField(g, ["NO KK", "noKK"]);
-            return !baseRows.some(
-              (k) =>
-                (gId && String(k.id) === gId) ||
-                (gNik && getField(k, ["NIK", "nik"]) === gNik) ||
-                (gKk && getField(k, ["NO KK", "noKK"]) === gKk)
-            );
-          })
-        : [];
-
-    return [...baseRows, ...extraGradRows].map((row, idx) => {
+    const baseRows = Array.isArray(kpmList) ? kpmList : [];
+    return baseRows.map((row, idx) => {
       const rowKey = getRowStorageKey(row, idx);
       const kk = getField(row, ["NO KK", "noKK"]);
       const nik = getField(row, ["NIK", "nik"]);
@@ -260,7 +235,7 @@ export default function Graduasi({
       const desa =
         getField(row, ["DESA/KELURAHAN", "KELURAHAN/DESA", "desa", "kelurahan"]) || "-";
 
-      const gradMatch = graduasiList.find((g) => {
+      const gradMatch = (Array.isArray(graduasiList) ? graduasiList : []).find((g) => {
         const gKey = getRowStorageKey(g, -1);
         return (
           gKey === rowKey ||
@@ -269,15 +244,23 @@ export default function Graduasi({
         );
       });
 
+      const graduasiVal = getField(row, [
+        "GRADUASI",
+        "graduasi",
+        "STATUS GRADUASI",
+        "graduasiStatus",
+      ]);
+
       return {
-        ...(gradMatch || {}),
         ...row,
+        _gradMatchKeterangan: gradMatch ? getField(gradMatch, ["KETERANGAN", "keterangan"]) : "",
         _rowKey: rowKey,
         _noKK: kk || "-",
         _nik: nik || "-",
         _kepalaKeluarga: kepalaKeluarga,
         _istri: istri,
         _desa: desa,
+        _graduasi: graduasiVal,
       };
     });
   }, [kpmList, graduasiList, anggotaList]);
@@ -288,8 +271,8 @@ export default function Graduasi({
   );
 
   const summary = useMemo(
-    () => summarizeGraduasiRows(enrichedSourceRows, dynamicKpmHeaders),
-    [enrichedSourceRows, dynamicKpmHeaders]
+    () => summarizeGraduasiRows(enrichedSourceRows),
+    [enrichedSourceRows]
   );
 
   const wilayahOptions = useMemo(() => {
@@ -307,7 +290,7 @@ export default function Graduasi({
     if (Object.prototype.hasOwnProperty.call(notesMap, key)) {
       return notesMap[key];
     }
-    return getField(row, ["KETERANGAN", "keterangan", "KET GRADUASI"]);
+    return row._gradMatchKeterangan || getField(row, ["KETERANGAN", "keterangan"]);
   };
 
   const handleSaveKeterangan = async (row) => {
@@ -330,6 +313,7 @@ export default function Graduasi({
         noKK: row._noKK,
         namaKepalaKeluarga: row._kepalaKeluarga,
         kategoriGraduasi: row.kategoriGraduasi,
+        graduasi: row._graduasi,
         keterangan: value,
         updatedAt: new Date().toISOString(),
       });
@@ -367,7 +351,6 @@ export default function Graduasi({
         kategoriFilter === "SEMUA" || r.kategoriGraduasi === kategoriFilter;
       const wil = (r._desa || "LAINNYA").toUpperCase();
       const okWil = wilayahFilter === "SEMUA" || wil === wilayahFilter;
-      const dynVals = dynamicKpmHeaders.map((h) => getField(r, [h]));
       const ket = getKeteranganValue(r);
       const hay = [
         r._noKK,
@@ -375,8 +358,8 @@ export default function Graduasi({
         r._kepalaKeluarga,
         r._istri,
         r._desa,
+        r._graduasi,
         r.kategoriGraduasi,
-        ...dynVals,
         ket,
       ]
         .join(" ")
@@ -388,7 +371,6 @@ export default function Graduasi({
     kategoriFilter,
     wilayahFilter,
     search,
-    dynamicKpmHeaders,
     draftNotes,
     notesMap,
   ]);
@@ -400,43 +382,34 @@ export default function Graduasi({
       "NAMA KEPALA KELUARGA",
       "ISTRI",
       "DESA/KELURAHAN",
+      "GRADUASI",
       "KATEGORI GRADUASI",
-      ...dynamicKpmHeaders,
       "KETERANGAN",
     ],
-    [dynamicKpmHeaders]
+    []
   );
 
   const mappedExportRows = useMemo(
     () =>
-      filteredRows.map((r) => {
-        const base = {
-          "NO KK": r._noKK,
-          NIK: r._nik,
-          "NAMA KEPALA KELUARGA": r._kepalaKeluarga,
-          ISTRI: r._istri,
-          "DESA/KELURAHAN": r._desa,
-          "KATEGORI GRADUASI": r.kategoriGraduasi,
-        };
-        dynamicKpmHeaders.forEach((h) => {
-          base[h] = getField(r, [h]) || "-";
-        });
-        base.KETERANGAN = getKeteranganValue(r);
-        return base;
-      }),
-    [filteredRows, dynamicKpmHeaders, draftNotes, notesMap]
+      filteredRows.map((r) => ({
+        "NO KK": r._noKK,
+        NIK: r._nik,
+        "NAMA KEPALA KELUARGA": r._kepalaKeluarga,
+        ISTRI: r._istri,
+        "DESA/KELURAHAN": r._desa,
+        GRADUASI: r._graduasi || "-",
+        "KATEGORI GRADUASI": r.kategoriGraduasi,
+        KETERANGAN: getKeteranganValue(r),
+      })),
+    [filteredRows, draftNotes, notesMap]
   );
 
   const handlePrintPdf = () => {
     const win = window.open("", "_blank", "width=1200,height=760");
     if (!win) return;
-    const dynTh = dynamicKpmHeaders.map((h) => `<th>${h}</th>`).join("");
     const rowsHtml = filteredRows
-      .map((r, i) => {
-        const dynTd = dynamicKpmHeaders
-          .map((h) => `<td>${getField(r, [h]) || "-"}</td>`)
-          .join("");
-        return `
+      .map(
+        (r, i) => `
           <tr>
             <td>${i + 1}</td>
             <td>${r._noKK}</td>
@@ -444,11 +417,11 @@ export default function Graduasi({
             <td>${r._kepalaKeluarga}</td>
             <td>${r._istri}</td>
             <td>${r._desa}</td>
+            <td>${r._graduasi || "-"}</td>
             <td>${r.kategoriGraduasi}</td>
-            ${dynTd}
             <td>${getKeteranganValue(r) || "-"}</td>
-          </tr>`;
-      })
+          </tr>`
+      )
       .join("");
     win.document.write(`
       <html><head><title>Laporan Graduasi KPM</title>
@@ -456,7 +429,7 @@ export default function Graduasi({
       </head><body>
       <h3>Rekap KPM Graduasi (${filteredRows.length} Data)</h3>
       <p>Total: ${summary.total} | PPSE: ${summary.ppse} | Mandiri: ${summary.mandiri} | Alami: ${summary.alami} | Lainnya: ${summary.lainnya}</p>
-      <table><thead><tr><th>NO</th><th>NO KK</th><th>NIK</th><th>NAMA KEPALA KELUARGA</th><th>ISTRI</th><th>DESA/KELURAHAN</th><th>KATEGORI</th>${dynTh}<th>KETERANGAN</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+      <table><thead><tr><th>NO</th><th>NO KK</th><th>NIK</th><th>NAMA KEPALA KELUARGA</th><th>ISTRI</th><th>DESA/KELURAHAN</th><th>GRADUASI</th><th>KATEGORI</th><th>KETERANGAN</th></tr></thead><tbody>${rowsHtml}</tbody></table>
       <script>window.onload=()=>window.print();</script></body></html>
     `);
     win.document.close();
@@ -481,7 +454,7 @@ export default function Graduasi({
             Graduasi KPM
           </h2>
           <p className="text-xs text-blue-200/80">
-            Otomatis dari header <b>Data KPM</b> (NO KK, NIK, Kepala Keluarga, Istri, Desa/Kelurahan, Graduasi &amp; Ekonomi). Hanya <b>KETERANGAN</b> yang diisi manual.
+            Diambil langsung dari header <b>GRADUASI</b> pada Data KPM (yang kosong tidak diambil). Hanya <b>KETERANGAN</b> yang diisi manual.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -600,7 +573,7 @@ export default function Graduasi({
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari NO KK, NIK, kepala keluarga, istri, desa, graduasi, ekonomi, atau keterangan..."
+            placeholder="Cari NO KK, NIK, kepala keluarga, istri, desa, graduasi, atau keterangan..."
             className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
           />
         </div>
@@ -639,12 +612,8 @@ export default function Graduasi({
               <th className="px-3 py-2.5 border-b border-blue-300/15">NAMA KEPALA KELUARGA</th>
               <th className="px-3 py-2.5 border-b border-blue-300/15">ISTRI</th>
               <th className="px-3 py-2.5 border-b border-blue-300/15">DESA/KELURAHAN</th>
+              <th className="px-3 py-2.5 border-b border-blue-300/15">GRADUASI</th>
               <th className="px-3 py-2.5 border-b border-blue-300/15">KATEGORI</th>
-              {dynamicKpmHeaders.map((header) => (
-                <th key={header} className="px-3 py-2.5 border-b border-blue-300/15">
-                  {header}
-                </th>
-              ))}
               <th className="px-3 py-2.5 border-b border-blue-300/15 min-w-[260px]">
                 KETERANGAN (MANUAL)
               </th>
@@ -671,6 +640,9 @@ export default function Graduasi({
                   <td className="px-3 py-2 max-w-[180px] truncate" title={row._desa}>
                     {row._desa}
                   </td>
+                  <td className="px-3 py-2 text-blue-100/90 max-w-[200px] truncate" title={row._graduasi}>
+                    {row._graduasi || "-"}
+                  </td>
                   <td className="px-3 py-2">
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${badgeTone(
@@ -680,18 +652,6 @@ export default function Graduasi({
                       {row.kategoriGraduasi}
                     </span>
                   </td>
-                  {dynamicKpmHeaders.map((header) => {
-                    const val = getField(row, [header]) || "-";
-                    return (
-                      <td
-                        key={header}
-                        className="px-3 py-2 text-blue-100/85 max-w-[240px] truncate"
-                        title={val}
-                      >
-                        {val}
-                      </td>
-                    );
-                  })}
                   <td className="px-3 py-2">
                     <div className="flex items-center gap-1.5">
                       <input
@@ -728,10 +688,10 @@ export default function Graduasi({
             {filteredRows.length === 0 && (
               <tr>
                 <td
-                  colSpan={7 + dynamicKpmHeaders.length + 1}
+                  colSpan={9}
                   className="px-4 py-6 text-center text-blue-200/70"
                 >
-                  Belum ada data KPM yang cocok dengan filter graduasi/ekonomi.
+                  Belum ada data KPM yang memiliki isi pada header GRADUASI.
                 </td>
               </tr>
             )}
