@@ -4,7 +4,6 @@ import * as XLSX from "xlsx";
 import { db } from "../config/firebase";
 import {
   BASE_KPM_COLUMNS,
-  normalizeKey,
   parseExcelSmart,
   exportRowsToExcel,
   exportRowsToCSV,
@@ -12,9 +11,21 @@ import {
   sanitizeFirebaseObject,
 } from "../services/excelService";
 import {
+  KPM_HEADER_ALIASES,
+  cleanKpmHeader,
+  canonicalKpmHeader,
+  getKpmCellValue,
+  normalizeKpmRow,
+  formatChecklistDisplay,
+  getChecklistItemCount,
+  setChecklistItemCount,
+  digitsOnly,
+  sanitizeKpmKey,
+  buildKpmDedupKey,
   computeAutoFormulaValue,
   applyAutoFormulasToRow,
-  formatChecklistDisplay,
+  isGraduasiRowEligible,
+  processExcelUploadWithRules,
 } from "../utils/kpmAutoFormula";
 import {
   Upload,
@@ -86,108 +97,6 @@ const PREFERRED_ORDER = [
   "NO HP",
   "UPDATE_WITA",
 ];
-
-const HEADER_ALIASES = {
-  "NO KK": [
-    "no kk",
-    "nomor kk",
-    "no_kk",
-    "nokk",
-    "kk",
-    "no. kk",
-    "no. kartu keluarga",
-    "nomor kartu keluarga",
-  ],
-  NIK: ["nik", "no nik", "nomor nik", "no_nik", "nik kpm"],
-  NAMA: [
-    "nama",
-    "nama kpm",
-    "nama lengkap",
-    "nama penerima",
-    "kepala keluarga",
-    "nama kepala keluarga",
-  ],
-  KABUPATEN: ["kabupaten", "kab", "kab.", "kabupaten/kota", "kota", "daerah"],
-  KECAMATAN: ["kecamatan", "kec", "kec.", "nama kecamatan"],
-  "DESA/KELURAHAN": [
-    "desa/kelurahan",
-    "desa",
-    "kelurahan",
-    "desa kelurahan",
-    "nama desa",
-    "nama kelurahan",
-    "kampung",
-    "desakelurahan",
-  ],
-  "NAMA KEPALA KELUARGA": [
-    "nama kepala keluarga",
-    "kepala keluarga",
-    "nama",
-    "nama kpm",
-    "kk nama",
-    "nama kk",
-  ],
-  "NIK PENGURUS PKH": [
-    "nik pengurus pkh",
-    "nik pengurus",
-    "nik pkh",
-    "no nik pengurus",
-  ],
-  "NAMA PENGURUS": [
-    "nama pengurus",
-    "pengurus pkh",
-    "pengurus",
-    "nama pendamping",
-  ],
-  "TANGGAL LAHIR": ["tanggal lahir", "tgl lahir", "tgl. lahir"],
-  UMUR: ["umur", "usia"],
-  TTL: ["ttl", "tempat tanggal lahir", "tempat/tanggal lahir", "tgl lahir"],
-  ALAMAT: ["alamat", "alamat lengkap", "alamat rumah", "dusun"],
-  "RT RW": ["rt rw", "rt/rw", "rt_rw", "rtrw"],
-  RT: ["rt"],
-  RW: ["rw"],
-  DESIL: ["desil"],
-  KOHOR: ["kohor", "kohort", "no kohor"],
-  "MASA KEPESERTAAN": ["masa kepesertaan", "lama kepesertaan", "lama pkh"],
-  "NO REK": ["no rek", "no. rek", "nomor rekening", "no rekening", "rekening"],
-  BANK: ["bank", "nama bank"],
-  KOMPONEN: ["komponen", "komponen pkh", "jenis komponen"],
-  BANTUAN: ["bantuan", "jenis bantuan"],
-  USAHA: ["usaha", "jenis usaha", "usaha kpm"],
-  "MINAT BAKAT": ["minat bakat", "minat/bakat", "bakat"],
-  GRADUASI: ["graduasi", "status graduasi"],
-  "KET EKONOMI": ["ket ekonomi", "keterangan ekonomi"],
-  "NO.TELPOM": [
-    "no.telpom",
-    "no telpon",
-    "no. telpon",
-    "no hp",
-    "no. hp",
-    "hp",
-    "wa",
-    "no wa",
-    "telepon",
-    "telp",
-    "kontak",
-  ],
-  "NO HP": [
-    "no hp",
-    "no. hp",
-    "no.telpom",
-    "no telpon",
-    "hp",
-    "wa",
-    "no wa",
-    "telepon",
-    "telp",
-    "kontak",
-  ],
-  ISTRI: ["istri", "pasangan", "nama istri", "suami/istri"],
-  "KET GRADUASI": ["ket graduasi", "ket. graduasi", "keterangan graduasi", "catatan graduasi"],
-  "STATUS PERLINSOS": ["status perlinsos", "perlinsos", "status bansos"],
-  STATUS: ["status", "status kpm", "status bantuan", "keterangan"],
-  UPDATE_WITA: ["update_wita", "update wita", "updated_at", "tanggal update"],
-};
 
 const DROPDOWN_PRESETS = {
   DESIL: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
@@ -263,11 +172,9 @@ function decodeFbKey(encodedKey) {
 function flattenAndDecodeFirebaseRow(obj = {}, prefix = "") {
   const result = {};
   if (!obj || typeof obj !== "object") return result;
-
   for (const [rawKey, value] of Object.entries(obj)) {
     const decodedKey = decodeFbKey(rawKey);
     const fullKey = prefix ? `${prefix}/${decodedKey}` : decodedKey;
-
     if (
       value !== null &&
       typeof value === "object" &&
@@ -292,249 +199,9 @@ function prepareRowForFirebase(row = {}) {
   return safeObj;
 }
 
-function cleanHeaderLabel(raw) {
-  return String(raw ?? "")
-    .replace(/\u00A0/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function compactKey(raw) {
-  return cleanHeaderLabel(raw)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "");
-}
-
-function canonicalHeader(rawKey) {
-  const cleaned = cleanHeaderLabel(rawKey);
-  if (!cleaned) return "";
-  const lower = cleaned.toLowerCase();
-  const compact = compactKey(cleaned);
-
-  for (const [target, aliases] of Object.entries(HEADER_ALIASES)) {
-    if (
-      lower === target.toLowerCase() ||
-      compact === compactKey(target) ||
-      aliases.some((a) => lower === a || compact === compactKey(a))
-    ) {
-      return target;
-    }
-  }
-  return cleaned.toUpperCase();
-}
-
-function getCellValue(row, col) {
-  if (!row || typeof row !== "object") return "";
-  if (row[col] !== undefined && row[col] !== null && String(row[col]).trim() !== "") {
-    return row[col];
-  }
-  const targetCompact = compactKey(col);
-  const aliases = HEADER_ALIASES[col] || [];
-  const candidateCompacts = new Set([targetCompact, ...aliases.map((a) => compactKey(a))]);
-
-  for (const [k, v] of Object.entries(row)) {
-    if (SYSTEM_META_KEYS.has(k)) continue;
-    if (v === undefined || v === null || String(v).trim() === "") continue;
-    const kc = compactKey(k);
-    if (candidateCompacts.has(kc) || kc === compactKey(normalizeKey(col))) {
-      return v;
-    }
-  }
-  return "";
-}
-
-function parseChecklistValues(rawVal) {
-  const formatted = formatChecklistDisplay(rawVal);
-  if (Array.isArray(formatted) && formatted.length > 0) return formatted;
-  if (Array.isArray(rawVal)) {
-    return Array.from(new Set(rawVal.map((x) => cleanHeaderLabel(x)).filter(Boolean)));
-  }
-  const s = String(rawVal ?? "").trim();
-  if (!s) return [];
-  return Array.from(
-    new Set(
-      s
-        .split(/[;,|]+/)
-        .map((x) => cleanHeaderLabel(x))
-        .filter(Boolean)
-    )
-  );
-}
-
-function getChecklistItemCount(checklistArr, opt) {
-  const target = String(opt || "").trim().toUpperCase();
-  if (!target) return 0;
-  let total = 0;
-  for (const item of checklistArr || []) {
-    const s = String(item || "").trim();
-    const m = s.match(/^(\d+)\s+(.+)$/i);
-    if (m) {
-      const qty = Number(m[1]);
-      const label = m[2].trim().toUpperCase();
-      if (label === target) total += Number.isFinite(qty) && qty > 0 ? qty : 1;
-    } else if (s.toUpperCase() === target) {
-      total += 1;
-    }
-  }
-  return total;
-}
-
-function setChecklistItemCount(checklistArr, opt, nextCount) {
-  const target = String(opt || "").trim().toUpperCase();
-  const kept = (checklistArr || []).filter((item) => {
-    const s = String(item || "").trim();
-    const m = s.match(/^(\d+)\s+(.+)$/i);
-    const label = (m ? m[2] : s).trim().toUpperCase();
-    return label !== target;
-  });
-  const count = Math.max(0, Number(nextCount) || 0);
-  if (count === 1) kept.push(target);
-  else if (count > 1) kept.push(`${count} ${target}`);
-  return kept;
-}
-
-function isRowGraduasiEligible(row) {
-  const autoKet = computeAutoFormulaValue(row, "KET GRADUASI", getCellValue);
-  const rawKet = String(getCellValue(row, "KET GRADUASI") || "").toUpperCase();
-  const combined = `${String(autoKet || "").toUpperCase()} ${rawKet}`.trim();
-  if (!combined) return false;
-  if (
-    combined.includes("TIDAK BISA DI GRADUASI") ||
-    combined.includes("BELUM BISA DI GRADUASI") ||
-    combined.includes("TIDAK BISA GRADUASI")
-  ) {
-    return false;
-  }
-  return (
-    combined.includes("BISA DI GRADUASI") ||
-    combined.includes("BISA GRADUASI") ||
-    combined.includes("SIAP GRADUASI")
-  );
-}
-
-function digitsOnly(val) {
-  return String(val ?? "").replace(/\D+/g, "").trim();
-}
-
-function formatRupiah(val) {
-  const num = Number(String(val ?? "").replace(/[^\d.-]+/g, ""));
-  if (Number.isNaN(num) || String(val ?? "").trim() === "") return String(val ?? "");
-  return new Intl.NumberFormat("id-ID", {
-    style: "currency",
-    currency: "IDR",
-    maximumFractionDigits: 0,
-  }).format(num);
-}
-
-function normalizeNameKey(val) {
-  return String(val ?? "")
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function buildDedupKey(row, fallbackIdx = 0) {
-  const nik = digitsOnly(getCellValue(row, "NIK") || row?.nik);
-  if (nik.length >= 8) return `nik_${nik}`;
-
-  const kk = digitsOnly(getCellValue(row, "NO KK") || row?.noKK);
-  const nama = normalizeNameKey(
-    getCellValue(row, "NAMA") ||
-      getCellValue(row, "NAMA KEPALA KELUARGA") ||
-      getCellValue(row, "NAMA PENGURUS") ||
-      row?.nama ||
-      row?.kepalaKeluarga
-  );
-  const desa = normalizeNameKey(getCellValue(row, "DESA/KELURAHAN") || "");
-
-  if (kk && nama) return `kk_${kk}_${nama.replace(/\s+/g, "_")}`;
-  if (kk && desa) return `kk_${kk}_${desa.replace(/\s+/g, "_")}`;
-  if (kk) return `kk_${kk}`;
-  if (nama) return `nama_${nama.replace(/\s+/g, "_")}`;
-  return `row_${fallbackIdx}`;
-}
-
-function sanitizeFirebaseKey(key) {
-  return String(key || "item").replace(/[.#$/[\]]/g, "_");
-}
-
-function smartNormalizeRow(row = {}) {
-  const out = {};
-  for (const [k, v] of Object.entries(row || {})) {
-    if (k === "NO") continue;
-    if (SYSTEM_META_KEYS.has(k)) {
-      out[k] = v;
-      continue;
-    }
-    const label = canonicalHeader(k) || cleanHeaderLabel(k);
-    if (!label || label === "NO") continue;
-    const hasVal = v !== undefined && v !== null && String(v).trim() !== "";
-    if (hasVal || !(label in out)) {
-      out[label] = hasVal ? v : out[label] ?? "";
-    }
-  }
-  for (const target of Object.keys(HEADER_ALIASES)) {
-    const val = getCellValue(out, target);
-    if (val !== "" && (out[target] === undefined || String(out[target]).trim() === "")) {
-      out[target] = val;
-    }
-  }
-  const namaVal = String(getCellValue(out, "NAMA") || "").trim();
-  const kkNamaVal = String(getCellValue(out, "NAMA KEPALA KELUARGA") || "").trim();
-  if (namaVal && !kkNamaVal) out["NAMA KEPALA KELUARGA"] = namaVal;
-  if (kkNamaVal && !namaVal) out["NAMA"] = kkNamaVal;
-  return out;
-}
-
-function mergeTwoRows(existing, incoming) {
-  const base = smartNormalizeRow(existing || {});
-  const next = smartNormalizeRow(incoming || {});
-  const merged = { ...base };
-
-  for (const [k, v] of Object.entries(next)) {
-    if (SYSTEM_META_KEYS.has(k)) {
-      if (k !== "id") merged[k] = v;
-      continue;
-    }
-    const strV = String(v ?? "").trim();
-    if (strV !== "" && strV !== "-") {
-      merged[k] = v;
-    } else if (!(k in merged)) {
-      merged[k] = "";
-    }
-  }
-  merged.id = base.id || next.id;
-  return smartNormalizeRow(merged);
-}
-
-function deduplicateKpmRows(rows = []) {
-  const map = new Map();
-  const duplicateIds = [];
-
-  rows.forEach((raw, idx) => {
-    const norm = smartNormalizeRow(raw);
-    const dedupKey = sanitizeFirebaseKey(buildDedupKey(norm, idx));
-    const currentId = norm.id ? sanitizeFirebaseKey(norm.id) : dedupKey;
-
-    if (!map.has(dedupKey)) {
-      map.set(dedupKey, { ...norm, id: dedupKey });
-      if (currentId !== dedupKey && norm.id) {
-        duplicateIds.push(String(norm.id));
-      }
-    } else {
-      const prev = map.get(dedupKey);
-      map.set(dedupKey, { ...mergeTwoRows(prev, norm), id: dedupKey });
-      if (norm.id && String(norm.id) !== dedupKey) {
-        duplicateIds.push(String(norm.id));
-      }
-    }
-  });
-
-  return {
-    uniqueRows: Array.from(map.values()),
-    duplicateIds: Array.from(new Set(duplicateIds)),
-  };
+function deduplicateExistingRows(rows = []) {
+  const res = processExcelUploadWithRules([], rows, []);
+  return { uniqueRows: res.rows, duplicateIds: [] };
 }
 
 function detectBestHeaderRowIndex(matrix = []) {
@@ -548,6 +215,7 @@ function detectBestHeaderRowIndex(matrix = []) {
     "desa",
     "kelurahan",
     "desakelurahan",
+    "kelurahandesa",
     "kecamatan",
     "kabupaten",
     "alamat",
@@ -566,28 +234,23 @@ function detectBestHeaderRowIndex(matrix = []) {
     "rt",
     "rw",
   ]);
-
   let bestIdx = 0;
   let bestScore = -1;
   const maxScan = Math.min(matrix.length, 15);
-
   for (let i = 0; i < maxScan; i++) {
     const row = matrix[i];
     if (!Array.isArray(row)) continue;
-
     let nonEmptyCount = 0;
     let keywordHits = 0;
-
     row.forEach((cell) => {
-      const cleaned = cleanHeaderLabel(cell);
+      const cleaned = cleanKpmHeader(cell);
       if (!cleaned) return;
       nonEmptyCount += 1;
-      const ck = compactKey(cleaned);
+      const ck = cleaned.toLowerCase().replace(/[^a-z0-9]+/g, "");
       if (knownTokens.has(ck) || Array.from(knownTokens).some((tk) => ck.includes(tk))) {
         keywordHits += 1;
       }
     });
-
     const score = keywordHits * 10 + nonEmptyCount;
     if (nonEmptyCount > 0 && score > bestScore) {
       bestScore = score;
@@ -599,23 +262,20 @@ function detectBestHeaderRowIndex(matrix = []) {
 
 function matrixToObjects(matrix = []) {
   if (!Array.isArray(matrix) || matrix.length === 0) return { headers: [], rows: [] };
-
   const headerRowIdx = detectBestHeaderRowIndex(matrix);
   const headerLine = matrix[headerRowIdx];
   if (!Array.isArray(headerLine)) return { headers: [], rows: [] };
 
   let maxCols = headerLine.length;
   for (let r = headerRowIdx + 1; r < matrix.length; r++) {
-    if (Array.isArray(matrix[r]) && matrix[r].length > maxCols) {
-      maxCols = matrix[r].length;
-    }
+    if (Array.isArray(matrix[r]) && matrix[r].length > maxCols) maxCols = matrix[r].length;
   }
 
   const usedCounts = {};
   const rawHeaders = [];
   for (let i = 0; i < maxCols; i++) {
-    const cleaned = cleanHeaderLabel(headerLine[i]);
-    let baseHeader = cleaned ? canonicalHeader(cleaned) : `KOLOM_${i + 1}`;
+    const cleaned = cleanKpmHeader(headerLine[i]);
+    let baseHeader = cleaned ? canonicalKpmHeader(cleaned) : `KOLOM_${i + 1}`;
     if (usedCounts[baseHeader]) {
       usedCounts[baseHeader] += 1;
       baseHeader = `${baseHeader}_${usedCounts[baseHeader]}`;
@@ -627,16 +287,15 @@ function matrixToObjects(matrix = []) {
 
   const headers = Array.from(new Set(rawHeaders.filter((h) => !HIDDEN_DISPLAY_HEADERS.has(h))));
   const rows = [];
-
   for (let r = headerRowIdx + 1; r < matrix.length; r++) {
     const line = matrix[r];
-    if (!Array.isArray(line) || line.every((c) => cleanHeaderLabel(c) === "")) continue;
+    if (!Array.isArray(line) || line.every((c) => cleanKpmHeader(c) === "")) continue;
     const obj = {};
     rawHeaders.forEach((h, idx) => {
       if (HIDDEN_DISPLAY_HEADERS.has(h)) return;
       obj[h] = line[idx] ?? "";
     });
-    rows.push(smartNormalizeRow(obj));
+    rows.push(normalizeKpmRow(obj));
   }
   return { headers, rows };
 }
@@ -644,46 +303,62 @@ function matrixToObjects(matrix = []) {
 async function readAllHeadersAndRowsFromFile(file) {
   const buffer = await file.arrayBuffer();
   const wb = XLSX.read(buffer, { type: "array", raw: false });
-
   const allHeaders = new Set();
   const allRows = [];
 
   for (const sheetName of wb.SheetNames || []) {
     const sheet = wb.Sheets[sheetName];
     if (!sheet) continue;
-
     const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
     const { headers, rows } = matrixToObjects(matrix);
     headers.forEach((h) => allHeaders.add(h));
-
-    const sheetDesa = cleanHeaderLabel(sheetName).toUpperCase();
+    const sheetDesa = cleanKpmHeader(sheetName).toUpperCase();
 
     rows.forEach((r) => {
-      const normalized = smartNormalizeRow(r);
-      const existingDesa = String(getCellValue(normalized, "DESA/KELURAHAN") || "").trim();
-      if (!existingDesa && sheetDesa) {
-        normalized["DESA/KELURAHAN"] = sheetDesa;
-      }
+      const normalized = normalizeKpmRow(r);
+      const existingDesa = String(getKpmCellValue(normalized, "DESA/KELURAHAN") || "").trim();
+      if (!existingDesa && sheetDesa) normalized["DESA/KELURAHAN"] = sheetDesa;
 
-      const rtVal = String(getCellValue(normalized, "RT") || "").trim();
-      const rwVal = String(getCellValue(normalized, "RW") || "").trim();
-      const rtrwVal = String(getCellValue(normalized, "RT RW") || "").trim();
+      const rtVal = String(getKpmCellValue(normalized, "RT") || "").trim();
+      const rwVal = String(getKpmCellValue(normalized, "RW") || "").trim();
+      const rtrwVal = String(getKpmCellValue(normalized, "RT RW") || "").trim();
       if (!rtrwVal && (rtVal || rwVal)) {
         normalized["RT RW"] = `${rtVal || "00"}/${rwVal || "00"}`;
       }
-
       allRows.push(normalized);
     });
   }
 
-  if (allRows.length > 0) {
-    allHeaders.add("DESA/KELURAHAN");
-  }
+  if (allRows.length > 0) allHeaders.add("DESA/KELURAHAN");
+  return { headers: Array.from(allHeaders), rows: allRows };
+}
 
-  return {
-    headers: Array.from(allHeaders),
-    rows: allRows,
-  };
+function parseChecklistValues(rawVal) {
+  const formatted = formatChecklistDisplay(rawVal);
+  if (Array.isArray(formatted) && formatted.length > 0) return formatted;
+  if (Array.isArray(rawVal)) {
+    return Array.from(new Set(rawVal.map((x) => cleanKpmHeader(x)).filter(Boolean)));
+  }
+  const s = String(rawVal ?? "").trim();
+  if (!s) return [];
+  return Array.from(
+    new Set(
+      s
+        .split(/[;,|]+/)
+        .map((x) => cleanKpmHeader(x))
+        .filter(Boolean)
+    )
+  );
+}
+
+function formatRupiah(val) {
+  const num = Number(String(val ?? "").replace(/[^\d.-]+/g, ""));
+  if (Number.isNaN(num) || String(val ?? "").trim() === "") return String(val ?? "");
+  return new Intl.NumberFormat("id-ID", {
+    style: "currency",
+    currency: "IDR",
+    maximumFractionDigits: 0,
+  }).format(num);
 }
 
 function parseDateSortable(raw) {
@@ -778,7 +453,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       try {
         window.history.replaceState(null, "", "#kpm");
       } catch {
-        // abaikan jika dibatasi browser
+        // abaikan
       }
     }
   }, []);
@@ -806,7 +481,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const [customColumnOrder, setCustomColumnOrder] = useState(() => {
     try {
       const saved = JSON.parse(safeGetStorage("ebukbes_col_order", "[]"));
-      return Array.isArray(saved) ? saved.map(canonicalHeader).filter(Boolean) : [];
+      return Array.isArray(saved) ? saved.map(canonicalKpmHeader).filter(Boolean) : [];
     } catch {
       return [];
     }
@@ -816,7 +491,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     try {
       const saved = JSON.parse(safeGetStorage("ebukbes_frozen_cols", "null"));
       if (Array.isArray(saved) && saved.length > 0) {
-        return saved.map(canonicalHeader).filter(Boolean);
+        return saved.map(canonicalKpmHeader).filter(Boolean);
       }
     } catch {
       // abaikan
@@ -827,7 +502,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const [hiddenHeaders, setHiddenHeaders] = useState(() => {
     try {
       const saved = JSON.parse(safeGetStorage("ebukbes_hidden_cols", "[]"));
-      return Array.isArray(saved) ? saved.map(canonicalHeader).filter(Boolean) : [];
+      return Array.isArray(saved) ? saved.map(canonicalKpmHeader).filter(Boolean) : [];
     } catch {
       return [];
     }
@@ -898,9 +573,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     try {
       onNotify?.(title, message);
     } catch {
-      // abaikan jika parent notify error
+      // abaikan
     }
-
     toastTimerRef.current[id] = window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
       delete toastTimerRef.current[id];
@@ -909,17 +583,17 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   useEffect(() => {
     return () => {
-      Object.values(toastTimerRef.current).forEach((timerId) => window.clearTimeout(timerId));
+      Object.values(toastTimerRef.current).forEach((t) => window.clearTimeout(t));
       if (viewSyncTimerRef.current) window.clearTimeout(viewSyncTimerRef.current);
     };
   }, []);
 
   const deletedHeadersSet = useMemo(
-    () => new Set(deletedHeaders.map((h) => canonicalHeader(h))),
+    () => new Set(deletedHeaders.map((h) => canonicalKpmHeader(h))),
     [deletedHeaders]
   );
   const hiddenHeadersSet = useMemo(
-    () => new Set(hiddenHeaders.map((h) => canonicalHeader(h))),
+    () => new Set(hiddenHeaders.map((h) => canonicalKpmHeader(h))),
     [hiddenHeaders]
   );
 
@@ -962,16 +636,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       setAdminModalOpen(false);
       setAdminPinInput("");
       setAdminErrorText("");
-      pushToast(
-        "Admin Terbuka",
-        "Ceklis, tambah, edit massal, format, kolom & hapus aktif.",
-        "success"
-      );
+      pushToast("Admin Terbuka", "Ceklis, tambah, edit massal, format, kolom & hapus aktif.", "success");
       const cb = pendingAdminActionRef.current;
       pendingAdminActionRef.current = null;
-      if (cb) {
-        window.setTimeout(() => cb(), 40);
-      }
+      if (cb) window.setTimeout(() => cb(), 40);
     } else {
       setAdminErrorText("Kode Admin salah. Coba lagi.");
       setAdminErrorShake(true);
@@ -983,7 +651,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     if (remoteViewApplyRef.current) return;
     const nowTs = Date.now();
     lastViewTsRef.current = nowTs;
-
     const payload = {
       updatedAtMs: nowTs,
       updatedAtWita: getWitaNow(),
@@ -994,7 +661,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       fieldConfigs: override.fieldConfigs ?? fieldConfigs,
       pageSize: override.pageSize ?? pageSize,
     };
-
     if (viewSyncTimerRef.current) window.clearTimeout(viewSyncTimerRef.current);
     viewSyncTimerRef.current = window.setTimeout(() => {
       set(ref(db, "schema/kpmViewSettings"), payload).catch(() => {});
@@ -1003,7 +669,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   useEffect(() => {
     setLoadingDb(true);
-
     const kpmRef = ref(db, "kpm");
     const schemaRef = ref(db, "schema/kpmColumns");
     const viewSettingsRef = ref(db, "schema/kpmViewSettings");
@@ -1014,11 +679,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         const val = snapshot.val();
         const rawList =
           val && typeof val === "object"
-            ? Object.entries(val).map(([id, item]) => {
-                const decodedItem =
-                  item && typeof item === "object" ? flattenAndDecodeFirebaseRow(item) : {};
-                return { id, ...decodedItem };
-              })
+            ? Object.entries(val).map(([id, item]) => ({
+                id,
+                ...(item && typeof item === "object" ? flattenAndDecodeFirebaseRow(item) : {}),
+              }))
             : [];
 
         if (rawList.length === 0 && clearedByUserRef.current) {
@@ -1029,7 +693,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           return;
         }
 
-        const { uniqueRows } = deduplicateKpmRows(rawList);
+        const { uniqueRows } = deduplicateExistingRows(rawList);
         safeSetStorage("ebukbes_kpm", JSON.stringify(uniqueRows));
         onLocalSync?.({ kpmList: uniqueRows });
         setLoadingDb(false);
@@ -1048,7 +712,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           const mappedCols = Array.from(
             new Set(
               val
-                .map((c) => canonicalHeader(decodeFbKey(c)))
+                .map((c) => canonicalKpmHeader(decodeFbKey(c)))
                 .filter((c) => c && !HIDDEN_DISPLAY_HEADERS.has(c))
             )
           );
@@ -1073,22 +737,22 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         remoteViewApplyRef.current = true;
         try {
           if (Array.isArray(cfg.customColumnOrder)) {
-            const nextOrder = cfg.customColumnOrder.map(canonicalHeader).filter(Boolean);
+            const nextOrder = cfg.customColumnOrder.map(canonicalKpmHeader).filter(Boolean);
             setCustomColumnOrder(nextOrder);
             safeSetStorage("ebukbes_col_order", JSON.stringify(nextOrder));
           }
           if (Array.isArray(cfg.frozenColumns)) {
-            const nextFrozen = cfg.frozenColumns.map(canonicalHeader).filter(Boolean);
+            const nextFrozen = cfg.frozenColumns.map(canonicalKpmHeader).filter(Boolean);
             setFrozenColumns(nextFrozen);
             safeSetStorage("ebukbes_frozen_cols", JSON.stringify(nextFrozen));
           }
           if (Array.isArray(cfg.hiddenHeaders)) {
-            const nextHidden = cfg.hiddenHeaders.map(canonicalHeader).filter(Boolean);
+            const nextHidden = cfg.hiddenHeaders.map(canonicalKpmHeader).filter(Boolean);
             setHiddenHeaders(nextHidden);
             safeSetStorage("ebukbes_hidden_cols", JSON.stringify(nextHidden));
           }
           if (Array.isArray(cfg.deletedHeaders)) {
-            const nextDeleted = cfg.deletedHeaders.map(canonicalHeader).filter(Boolean);
+            const nextDeleted = cfg.deletedHeaders.map(canonicalKpmHeader).filter(Boolean);
             setDeletedHeaders(nextDeleted);
             safeSetStorage("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
           }
@@ -1124,24 +788,24 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   }, []);
 
   const normalizedKpmList = useMemo(
-    () => deduplicateKpmRows(Array.isArray(kpmList) ? kpmList : []).uniqueRows,
+    () => deduplicateExistingRows(Array.isArray(kpmList) ? kpmList : []).uniqueRows,
     [kpmList]
   );
 
   const columns = useMemo(() => {
     const allFound = new Set(
       (BASE_KPM_COLUMNS || [])
-        .map(canonicalHeader)
+        .map(canonicalKpmHeader)
         .filter((c) => c && !HIDDEN_DISPLAY_HEADERS.has(c) && !deletedHeadersSet.has(c))
     );
     (extraColumns || []).forEach((c) => {
-      const h = canonicalHeader(c);
+      const h = canonicalKpmHeader(c);
       if (h && !HIDDEN_DISPLAY_HEADERS.has(h) && !deletedHeadersSet.has(h)) allFound.add(h);
     });
     normalizedKpmList.forEach((row) => {
       Object.keys(row || {}).forEach((k) => {
         if (SYSTEM_META_KEYS.has(k)) return;
-        const h = canonicalHeader(k);
+        const h = canonicalKpmHeader(k);
         if (h && !HIDDEN_DISPLAY_HEADERS.has(h) && !deletedHeadersSet.has(h)) allFound.add(h);
       });
     });
@@ -1195,18 +859,14 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const kabOptions = useMemo(() => {
     const s = new Set(
-      normalizedKpmList
-        .map((r) => String(getCellValue(r, "KABUPATEN") || "").trim())
-        .filter(Boolean)
+      normalizedKpmList.map((r) => String(getKpmCellValue(r, "KABUPATEN") || "").trim()).filter(Boolean)
     );
     return ["SEMUA", ...Array.from(s).sort((a, b) => a.localeCompare(b, "id"))];
   }, [normalizedKpmList]);
 
   const kecOptions = useMemo(() => {
     const s = new Set(
-      normalizedKpmList
-        .map((r) => String(getCellValue(r, "KECAMATAN") || "").trim())
-        .filter(Boolean)
+      normalizedKpmList.map((r) => String(getKpmCellValue(r, "KECAMATAN") || "").trim()).filter(Boolean)
     );
     return ["SEMUA", ...Array.from(s).sort((a, b) => a.localeCompare(b, "id"))];
   }, [normalizedKpmList]);
@@ -1214,18 +874,17 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const desaOptions = useMemo(() => {
     const s = new Set(
       normalizedKpmList
-        .map((r) => String(getCellValue(r, "DESA/KELURAHAN") || "").trim())
+        .map((r) => String(getKpmCellValue(r, "DESA/KELURAHAN") || "").trim())
         .filter(Boolean)
     );
     return ["SEMUA", ...Array.from(s).sort((a, b) => a.localeCompare(b, "id"))];
   }, [normalizedKpmList]);
 
   const openFieldConfigFor = (col) => {
-    const target = canonicalHeader(col);
+    const target = canonicalKpmHeader(col);
     const existing = fieldConfigs[target] || {};
     const defaultOpts = DROPDOWN_PRESETS[target] || [];
     const mergedOpts = Array.isArray(existing.options) ? existing.options : defaultOpts;
-
     setConfigTargetCol(target);
     setConfigType(existing.type || (defaultOpts.length > 0 ? "select" : "text"));
     setConfigOptionsText(mergedOpts.join(", "));
@@ -1235,72 +894,46 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const handleSaveFieldConfig = (e) => {
     e.preventDefault();
-    const target = canonicalHeader(configTargetCol);
+    const target = canonicalKpmHeader(configTargetCol);
     if (!target) return;
-
     const parsedOptions = Array.from(
-      new Set(
-        configOptionsText
-          .split(",")
-          .map((s) => cleanHeaderLabel(s))
-          .filter(Boolean)
-      )
+      new Set(configOptionsText.split(",").map((s) => cleanKpmHeader(s)).filter(Boolean))
     );
-
     const nextConfigs = {
       ...fieldConfigs,
       [target]: {
         type: configType,
         options: parsedOptions,
-        strictSelect:
-          configType === "select" || configType === "checkbox" ? configStrictSelect : false,
+        strictSelect: configType === "select" || configType === "checkbox" ? configStrictSelect : false,
       },
     };
-
     setFieldConfigs(nextConfigs);
     safeSetStorage("ebukbes_field_configs", JSON.stringify(nextConfigs));
     publishViewSettingsToFirebase({ fieldConfigs: nextConfigs });
     setCustomSelectFields((prev) => ({ ...prev, [target]: false }));
-    pushToast(
-      "Aturan Field Tersimpan",
-      `Tipe field "${target}" diset ke ${configType.toUpperCase()} (sinkron semua device).`,
-      "success"
-    );
+    pushToast("Aturan Field Tersimpan", `Tipe field "${target}" diset ke ${configType.toUpperCase()}.`, "success");
   };
 
   const toggleFreezeColumn = (col) => {
-    const target = canonicalHeader(col);
+    const target = canonicalKpmHeader(col);
     if (!target) return;
     const exists = frozenColumns.includes(target);
-    const next = exists
-      ? frozenColumns.filter((c) => c !== target)
-      : [...frozenColumns, target];
+    const next = exists ? frozenColumns.filter((c) => c !== target) : [...frozenColumns, target];
     setFrozenColumns(next);
     safeSetStorage("ebukbes_frozen_cols", JSON.stringify(next));
     publishViewSettingsToFirebase({ frozenColumns: next });
-    pushToast(
-      exists ? "Freeze Dilepas" : "Kolom Dibekukan",
-      exists
-        ? `Freeze "${target}" dilepas (sinkron semua device).`
-        : `Kolom "${target}" dikunci di kiri (sinkron semua device).`,
-      "info"
-    );
+    pushToast(exists ? "Freeze Dilepas" : "Kolom Dibekukan", `Kolom "${target}" diperbarui.`, "info");
   };
 
   const toggleHideColumn = (col) => {
     if (!requireCrudAccess("menyembunyikan header")) return;
-    const target = canonicalHeader(col);
+    const target = canonicalKpmHeader(col);
     if (!target) return;
     const exists = hiddenHeaders.includes(target);
     const next = exists ? hiddenHeaders.filter((c) => c !== target) : [...hiddenHeaders, target];
     setHiddenHeaders(next);
     safeSetStorage("ebukbes_hidden_cols", JSON.stringify(next));
     publishViewSettingsToFirebase({ hiddenHeaders: next });
-    pushToast(
-      exists ? "Header Ditampilkan" : "Header Disembunyikan",
-      exists ? `Header "${target}" dimunculkan.` : `Header "${target}" disembunyikan.`,
-      "info"
-    );
   };
 
   const moveColumnOrder = (col, delta) => {
@@ -1314,7 +947,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     setCustomColumnOrder(next);
     safeSetStorage("ebukbes_col_order", JSON.stringify(next));
     publishViewSettingsToFirebase({ customColumnOrder: next });
-    pushToast("Urutan Diperbarui", `Header "${col}" digeser ke posisi ${targetIdx + 1}.`, "info");
   };
 
   const handleDropColumn = (targetCol) => {
@@ -1334,7 +966,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     setCustomColumnOrder(next);
     safeSetStorage("ebukbes_col_order", JSON.stringify(next));
     publishViewSettingsToFirebase({ customColumnOrder: next });
-    pushToast("Urutan Diperbarui", `Header "${dragCol}" dipindahkan ke "${targetCol}".`, "info");
     setDragCol(null);
   };
 
@@ -1342,7 +973,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     setCustomColumnOrder([]);
     safeRemoveStorage("ebukbes_col_order");
     publishViewSettingsToFirebase({ customColumnOrder: [] });
-    pushToast("Urutan Direset", "Urutan header dikembalikan ke default.", "info");
   };
 
   useEffect(() => {
@@ -1358,63 +988,55 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const getRowNameForSort = (row) =>
     String(
-      getCellValue(row, "NAMA") ||
-        getCellValue(row, "NAMA KEPALA KELUARGA") ||
-        getCellValue(row, "NAMA PENGURUS") ||
+      getKpmCellValue(row, "NAMA") ||
+        getKpmCellValue(row, "NAMA KEPALA KELUARGA") ||
+        getKpmCellValue(row, "NAMA PENGURUS") ||
         ""
     ).trim();
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const base = normalizedKpmList.filter((row) => {
-      const kabVal = String(getCellValue(row, "KABUPATEN") || "").trim();
-      const kecVal = String(getCellValue(row, "KECAMATAN") || "").trim();
-      const desaVal = String(getCellValue(row, "DESA/KELURAHAN") || "").trim();
+      const kabVal = String(getKpmCellValue(row, "KABUPATEN") || "").trim();
+      const kecVal = String(getKpmCellValue(row, "KECAMATAN") || "").trim();
+      const desaVal = String(getKpmCellValue(row, "DESA/KELURAHAN") || "").trim();
       const okKab = filterKab === "SEMUA" || kabVal === filterKab;
       const okKec = filterKec === "SEMUA" || kecVal === filterKec;
       const okDesa = filterDesa === "SEMUA" || desaVal === filterDesa;
-
-      const haystack = columns
-        .map((c) => String(getCellValue(row, c) || "").toLowerCase())
-        .join(" ");
-
-      const okSearch = !q || haystack.includes(q);
-      return okKab && okKec && okDesa && okSearch;
+      const haystack = columns.map((c) => String(getKpmCellValue(row, c) || "").toLowerCase()).join(" ");
+      return okKab && okKec && okDesa && (!q || haystack.includes(q));
     });
 
     if (sortBy === "DEFAULT") return base;
-
     const dir = sortDir === "desc" ? -1 : 1;
     return [...base].sort((a, b) => {
       if (sortBy === "DATE") {
-        const da = parseDateSortable(getCellValue(a, "UPDATE_WITA") || a.updatedAt);
-        const dbVal = parseDateSortable(getCellValue(b, "UPDATE_WITA") || b.updatedAt);
-        return (da - dbVal) * dir;
+        return (
+          (parseDateSortable(getKpmCellValue(a, "UPDATE_WITA") || a.updatedAt) -
+            parseDateSortable(getKpmCellValue(b, "UPDATE_WITA") || b.updatedAt)) *
+          dir
+        );
       }
       if (sortBy === "KECAMATAN") {
-        const ka = String(getCellValue(a, "KECAMATAN") || "").trim();
-        const kb = String(getCellValue(b, "KECAMATAN") || "").trim();
-        const kecCmp = ka.localeCompare(kb, "id", { sensitivity: "base" }) * dir;
-        if (kecCmp !== 0) return kecCmp;
-        return getRowNameForSort(a).localeCompare(getRowNameForSort(b), "id", {
-          sensitivity: "base",
-        });
+        const ka = String(getKpmCellValue(a, "KECAMATAN") || "").trim();
+        const kb = String(getKpmCellValue(b, "KECAMATAN") || "").trim();
+        const cmp = ka.localeCompare(kb, "id", { sensitivity: "base" }) * dir;
+        if (cmp !== 0) return cmp;
+        return getRowNameForSort(a).localeCompare(getRowNameForSort(b), "id", { sensitivity: "base" });
       }
-      const va = String(getCellValue(a, sortBy) || "").trim();
-      const vb = String(getCellValue(b, sortBy) || "").trim();
+      const va = String(getKpmCellValue(a, sortBy) || "").trim();
+      const vb = String(getKpmCellValue(b, sortBy) || "").trim();
       const na = Number(va.replace(/\s+/g, ""));
       const nb = Number(vb.replace(/\s+/g, ""));
-      if (va !== "" && vb !== "" && !Number.isNaN(na) && !Number.isNaN(nb)) {
-        return (na - nb) * dir;
-      }
+      if (va !== "" && vb !== "" && !Number.isNaN(na) && !Number.isNaN(nb)) return (na - nb) * dir;
       return va.localeCompare(vb, "id", { sensitivity: "base" }) * dir;
     });
   }, [normalizedKpmList, search, filterKab, filterKec, filterDesa, columns, sortBy, sortDir]);
 
-  const totalPages = useMemo(() => {
-    if (pageSize === "ALL") return 1;
-    return Math.max(1, Math.ceil(filtered.length / pageSize));
-  }, [filtered.length, pageSize]);
+  const totalPages = useMemo(
+    () => (pageSize === "ALL" ? 1 : Math.max(1, Math.ceil(filtered.length / pageSize))),
+    [filtered.length, pageSize]
+  );
 
   useEffect(() => {
     if (firstFilterMountRef.current) {
@@ -1435,9 +1057,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   }, [filtered, pageSize, currentPage]);
 
   const handleHeaderSort = (col) => {
-    if (sortBy === col) {
-      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
-    } else {
+    if (sortBy === col) setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+    else {
       setSortBy(col);
       setSortDir("asc");
     }
@@ -1455,9 +1076,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const toggleSelectRow = (id) => {
     if (!requireCrudAccess("menceklis data")) return;
     const key = String(id);
-    setSelectedIds((prev) =>
-      prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]
-    );
+    setSelectedIds((prev) => (prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]));
   };
 
   const toggleSelectAllFiltered = () => {
@@ -1466,17 +1085,14 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       const removeSet = new Set(filtered.map((r) => String(r.id)));
       setSelectedIds((prev) => prev.filter((id) => !removeSet.has(String(id))));
     } else {
-      const merged = new Set([...selectedIds, ...filtered.map((r) => String(r.id))]);
-      setSelectedIds(Array.from(merged));
+      setSelectedIds(Array.from(new Set([...selectedIds, ...filtered.map((r) => String(r.id))])));
     }
   };
 
   const syncRowsToFirebase = async (rows, extraCols, deleteIds = [], extraPatch = {}) => {
     setBusySync(true);
     try {
-      if (Array.isArray(extraCols)) {
-        await set(ref(db, "schema/kpmColumns"), extraCols);
-      }
+      if (Array.isArray(extraCols)) await set(ref(db, "schema/kpmColumns"), extraCols);
       if (Array.isArray(deleteIds) && deleteIds.length > 0) {
         for (const batch of chunkArray(deleteIds, 300)) {
           const delPatch = {};
@@ -1487,8 +1103,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         }
       }
       if (extraPatch && Object.keys(extraPatch).length > 0) {
-        const entries = Object.entries(extraPatch);
-        for (const batch of chunkArray(entries, 300)) {
+        for (const batch of chunkArray(Object.entries(extraPatch), 300)) {
           await update(ref(db), Object.fromEntries(batch));
         }
       }
@@ -1521,7 +1136,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     if (!row) return;
     setEditingId(row.id);
     const copy = {};
-    columns.forEach((c) => (copy[c] = getCellValue(row, c) ?? ""));
+    columns.forEach((c) => (copy[c] = getKpmCellValue(row, c) ?? ""));
     setFormData(copy);
     setCustomSelectFields({});
     setShowFieldConfig(false);
@@ -1531,36 +1146,55 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const saveRecord = async (e) => {
     e.preventDefault();
     const witaNow = getWitaNow();
-    const candidate = smartNormalizeRow({
+    const candidate = normalizeKpmRow({
       ...formData,
       UPDATE_WITA: formData.UPDATE_WITA || witaNow,
       id: editingId || "",
       updatedAt: witaNow,
     });
-    const candidateWithFormula = applyAutoFormulasToRow(candidate, columns, getCellValue);
-    const dedupKey = sanitizeFirebaseKey(buildDedupKey(candidateWithFormula, Date.now()));
-    const record = { ...candidateWithFormula, id: dedupKey };
 
+    if (!editingId) {
+      const nikBaru = digitsOnly(getKpmCellValue(candidate, "NIK"));
+      const kkBaru = digitsOnly(getKpmCellValue(candidate, "NO KK"));
+      const namaBaru = String(getKpmCellValue(candidate, "NAMA") || "").trim().toLowerCase();
+
+      const nikExist = nikBaru.length >= 8 && normalizedKpmList.some((r) => digitsOnly(getKpmCellValue(r, "NIK")) === nikBaru);
+      const kkNamaExist =
+        kkBaru &&
+        namaBaru &&
+        normalizedKpmList.some(
+          (r) =>
+            digitsOnly(getKpmCellValue(r, "NO KK")) === kkBaru &&
+            String(getKpmCellValue(r, "NAMA") || "").trim().toLowerCase() === namaBaru
+        );
+
+      if (nikExist) {
+        pushToast("Ditolak (NIK Sama)", `NIK ${nikBaru} sudah terdaftar di database.`, "error");
+        return;
+      }
+      if (kkNamaExist) {
+        pushToast("Ditolak (KK + Nama Sama)", `Kombinasi NO KK ${kkBaru} dan NAMA sudah ada.`, "error");
+        return;
+      }
+    }
+
+    const withFormula = applyAutoFormulasToRow(candidate, columns, getKpmCellValue);
+    const dedupKey = sanitizeKpmKey(buildKpmDedupKey(withFormula, Date.now()));
+    const record = { ...withFormula, id: dedupKey };
     const deleteIds = editingId && editingId !== dedupKey ? [editingId] : [];
-    const withoutOld = normalizedKpmList.filter((k) => k.id !== editingId && k.id !== dedupKey);
-    const nextList = [...withoutOld, record];
+    const nextList = [
+      ...normalizedKpmList.filter((k) => k.id !== editingId && k.id !== dedupKey),
+      record,
+    ];
 
     safeSetStorage("ebukbes_kpm", JSON.stringify(nextList));
     onLocalSync?.({ kpmList: nextList });
 
     try {
       await syncRowsToFirebase([record], null, deleteIds);
-      pushToast(
-        editingId ? "Update Tersimpan" : "Data Tersimpan",
-        `"${getRowNameForSort(record) || dedupKey}" berhasil disimpan & disinkronkan.`,
-        "success"
-      );
+      pushToast(editingId ? "Update Tersimpan" : "Data Tersimpan", `"${getRowNameForSort(record) || dedupKey}" tersimpan.`, "success");
     } catch (err) {
-      pushToast(
-        "Sync Tertunda",
-        `Tersimpan lokal, tapi gagal sync Firebase: ${err.message}`,
-        "error"
-      );
+      pushToast("Sync Tertunda", `Tersimpan lokal, gagal sync Firebase: ${err.message}`, "error");
     }
     setModalOpen(false);
   };
@@ -1576,33 +1210,23 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       await remove(ref(db, `kpm/${id}`));
       pushToast("Hapus Sukses", "Data KPM berhasil dihapus.", "success");
     } catch (err) {
-      pushToast(
-        "Sync Gagal",
-        `Terhapus lokal, tapi gagal hapus di Firebase: ${err.message}`,
-        "error"
-      );
+      pushToast("Sync Gagal", err.message, "error");
     }
   };
 
   const handleDeleteSelected = async () => {
     if (!requireCrudAccess("menghapus data terpilih")) return;
-    if (selectedIds.length === 0) return;
-    if (!window.confirm(`Hapus ${selectedIds.length} data KPM yang diceklis?`)) return;
+    if (selectedIds.length === 0 || !window.confirm(`Hapus ${selectedIds.length} data KPM?`)) return;
     const targetSet = new Set(selectedIds.map(String));
     const nextList = normalizedKpmList.filter((k) => !targetSet.has(String(k.id)));
     safeSetStorage("ebukbes_kpm", JSON.stringify(nextList));
     onLocalSync?.({ kpmList: nextList });
-
     try {
       await syncRowsToFirebase([], null, Array.from(targetSet));
       setSelectedIds([]);
-      pushToast("Hapus Massal Sukses", `${targetSet.size} baris KPM dihapus.`, "success");
+      pushToast("Hapus Massal Sukses", `${targetSet.size} baris dihapus.`, "success");
     } catch (err) {
-      pushToast(
-        "Sync Gagal",
-        `Terhapus lokal, tapi gagal sync Firebase: ${err.message}`,
-        "error"
-      );
+      pushToast("Sync Gagal", err.message, "error");
     }
   };
 
@@ -1610,27 +1234,16 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     if (!requireCrudAccess("menghapus semua data")) return;
     if (normalizedKpmList.length === 0) return;
     const total = normalizedKpmList.length;
-    if (!window.confirm(`PERINGATAN: Hapus SEMUA (${total}) data KPM di lokal & Firebase?`))
-      return;
-    const typed = window.prompt('Ketik "HAPUS SEMUA" untuk mengonfirmasi:');
-    if (typed !== "HAPUS SEMUA") return;
-
+    if (!window.confirm(`Hapus SEMUA (${total}) data KPM?`)) return;
+    if (window.prompt('Ketik "HAPUS SEMUA" untuk konfirmasi:') !== "HAPUS SEMUA") return;
     clearedByUserRef.current = true;
     safeSetStorage("ebukbes_kpm", JSON.stringify([]));
     onLocalSync?.({ kpmList: [] });
     setSelectedIds([]);
-
     try {
       setBusySync(true);
       await remove(ref(db, "kpm"));
-      pushToast("Database Dikosongkan", `${total} baris KPM berhasil dihapus.`, "success");
-    } catch (err) {
-      clearedByUserRef.current = false;
-      pushToast(
-        "Sync Gagal",
-        `Dikosongkan lokal, tapi gagal hapus di Firebase: ${err.message}`,
-        "error"
-      );
+      pushToast("Database Dikosongkan", `${total} baris dihapus.`, "success");
     } finally {
       setBusySync(false);
     }
@@ -1638,173 +1251,61 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const handleDeduplicateNow = async () => {
     if (!requireCrudAccess("menjalankan cek anti-ganda")) return;
-    const { uniqueRows, duplicateIds } = deduplicateKpmRows(normalizedKpmList);
-    const noPatch = {};
-    uniqueRows.forEach((r) => {
-      noPatch[`kpm/${r.id}/${encodeFbKey("NO")}`] = null;
-    });
+    const { uniqueRows } = deduplicateExistingRows(normalizedKpmList);
     safeSetStorage("ebukbes_kpm", JSON.stringify(uniqueRows));
     onLocalSync?.({ kpmList: uniqueRows });
-    try {
-      await syncRowsToFirebase(uniqueRows, null, duplicateIds, noPatch);
-      pushToast(
-        "Anti-Ganda Selesai",
-        `${uniqueRows.length} data unik, ${duplicateIds.length} duplikat dibersihkan.`,
-        "success"
-      );
-    } catch (err) {
-      pushToast("Sync Gagal", `Gagal sync deduplikasi: ${err.message}`, "error");
-    }
+    await syncRowsToFirebase(uniqueRows, null, []);
+    pushToast("Anti-Ganda Selesai", `${uniqueRows.length} data unik tersinkron.`, "success");
   };
 
   const addColumnToSystem = async (e) => {
     e.preventDefault();
     if (!requireCrudAccess("menambah header")) return;
-    const key = canonicalHeader(newColName);
+    const key = canonicalKpmHeader(newColName);
     if (!key || HIDDEN_DISPLAY_HEADERS.has(key)) return;
-
-    const nextDeleted = deletedHeaders.filter((h) => canonicalHeader(h) !== key);
+    const nextDeleted = deletedHeaders.filter((h) => canonicalKpmHeader(h) !== key);
     setDeletedHeaders(nextDeleted);
     safeSetStorage("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
     publishViewSettingsToFirebase({ deletedHeaders: nextDeleted });
-
-    const nextExtra = Array.from(
-      new Set([...columns.filter((c) => !BASE_KPM_COLUMNS.includes(c)), key])
-    );
+    const nextExtra = Array.from(new Set([...columns.filter((c) => !BASE_KPM_COLUMNS.includes(c)), key]));
     safeSetStorage("ebukbes_cols", JSON.stringify(nextExtra));
     onLocalSync?.({ extraColumns: nextExtra });
-    try {
-      await set(ref(db, "schema/kpmColumns"), nextExtra);
-      pushToast("Header Ditambahkan", `Kolom "${key}" aktif & tersimpan.`, "success");
-    } catch (err) {
-      pushToast(
-        "Sync Tertunda",
-        `Kolom aktif lokal, tapi gagal sync Firebase: ${err.message}`,
-        "error"
-      );
-    }
+    await set(ref(db, "schema/kpmColumns"), nextExtra);
     setNewColName("");
+    pushToast("Header Ditambahkan", `Kolom "${key}" aktif.`, "success");
   };
 
   const handleRenameColumn = async (e) => {
     e.preventDefault();
     if (!requireCrudAccess("mengedit header")) return;
-    const oldKey = canonicalHeader(renameTarget);
-    const newKey = canonicalHeader(renameValue);
-    if (!oldKey || !newKey || oldKey === newKey || HIDDEN_DISPLAY_HEADERS.has(newKey)) return;
-
+    const oldKey = canonicalKpmHeader(renameTarget);
+    const newKey = canonicalKpmHeader(renameValue);
+    if (!oldKey || !newKey || oldKey === newKey) return;
     const deleteFieldPatch = {};
     const nextList = normalizedKpmList.map((row) => {
       const copy = { ...row };
-      const val = getCellValue(copy, oldKey);
-      if (val !== "" && (copy[newKey] === undefined || String(copy[newKey]).trim() === "")) {
-        copy[newKey] = val;
-      }
+      const val = getKpmCellValue(copy, oldKey);
+      if (val !== "" && !String(copy[newKey] ?? "").trim()) copy[newKey] = val;
       delete copy[oldKey];
       deleteFieldPatch[`kpm/${copy.id}/${encodeFbKey(oldKey)}`] = null;
       return copy;
     });
-
-    const nextDeleted = Array.from(
-      new Set([...deletedHeaders.filter((h) => canonicalHeader(h) !== newKey), oldKey])
-    );
-    setDeletedHeaders(nextDeleted);
-    safeSetStorage("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
-
-    const nextOrder = customColumnOrder.map((c) => (c === oldKey ? newKey : c));
-    setCustomColumnOrder(nextOrder);
-    safeSetStorage("ebukbes_col_order", JSON.stringify(nextOrder));
-
-    const nextFrozen = frozenColumns.map((c) => (c === oldKey ? newKey : c));
-    setFrozenColumns(nextFrozen);
-    safeSetStorage("ebukbes_frozen_cols", JSON.stringify(nextFrozen));
-
-    const nextHidden = hiddenHeaders.map((c) => (c === oldKey ? newKey : c));
-    setHiddenHeaders(nextHidden);
-    safeSetStorage("ebukbes_hidden_cols", JSON.stringify(nextHidden));
-
-    let nextConfigs = fieldConfigs;
-    if (fieldConfigs[oldKey]) {
-      nextConfigs = { ...fieldConfigs, [newKey]: fieldConfigs[oldKey] };
-      delete nextConfigs[oldKey];
-      setFieldConfigs(nextConfigs);
-      safeSetStorage("ebukbes_field_configs", JSON.stringify(nextConfigs));
-    }
-
-    publishViewSettingsToFirebase({
-      deletedHeaders: nextDeleted,
-      customColumnOrder: nextOrder,
-      frozenColumns: nextFrozen,
-      hiddenHeaders: nextHidden,
-      fieldConfigs: nextConfigs,
-    });
-
-    const nextExtra = Array.from(
-      new Set(
-        columns
-          .filter((c) => !BASE_KPM_COLUMNS.includes(c) && c !== oldKey)
-          .concat(BASE_KPM_COLUMNS.includes(oldKey) ? [] : [newKey])
-          .concat(newKey)
-      )
-    );
-
+    const nextExtra = Array.from(new Set([...columns.filter((c) => !BASE_KPM_COLUMNS.includes(c) && c !== oldKey), newKey]));
     safeSetStorage("ebukbes_kpm", JSON.stringify(nextList));
     safeSetStorage("ebukbes_cols", JSON.stringify(nextExtra));
     onLocalSync?.({ kpmList: nextList, extraColumns: nextExtra });
-
-    try {
-      await syncRowsToFirebase(nextList, nextExtra, [], deleteFieldPatch);
-      setRenameTarget(newKey);
-      setRenameValue(newKey);
-      if (sortBy === oldKey) setSortBy(newKey);
-      pushToast("Header Diperbarui", `${oldKey} → ${newKey} tersimpan.`, "success");
-    } catch (err) {
-      pushToast(
-        "Sync Tertunda",
-        `Header diubah lokal, tapi gagal sync Firebase: ${err.message}`,
-        "error"
-      );
-    }
+    await syncRowsToFirebase(nextList, nextExtra, [], deleteFieldPatch);
+    pushToast("Header Diperbarui", `${oldKey} → ${newKey}`, "success");
   };
 
   const handleDeleteHeader = async (colKey) => {
     if (!requireCrudAccess("menghapus header")) return;
-    const target = canonicalHeader(colKey);
-    if (!target) return;
-    if (!window.confirm(`Hapus header "${target}" dari tabel & seluruh data KPM?`)) return;
-
+    const target = canonicalKpmHeader(colKey);
+    if (!target || !window.confirm(`Hapus header "${target}"?`)) return;
     const nextDeleted = Array.from(new Set([...deletedHeaders, target]));
     setDeletedHeaders(nextDeleted);
     safeSetStorage("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
-
-    const nextOrder = customColumnOrder.filter((c) => c !== target);
-    setCustomColumnOrder(nextOrder);
-    safeSetStorage("ebukbes_col_order", JSON.stringify(nextOrder));
-
-    const nextFrozen = frozenColumns.filter((c) => c !== target);
-    setFrozenColumns(nextFrozen);
-    safeSetStorage("ebukbes_frozen_cols", JSON.stringify(nextFrozen));
-
-    const nextHidden = hiddenHeaders.filter((c) => c !== target);
-    setHiddenHeaders(nextHidden);
-    safeSetStorage("ebukbes_hidden_cols", JSON.stringify(nextHidden));
-
-    let nextConfigs = fieldConfigs;
-    if (fieldConfigs[target]) {
-      nextConfigs = { ...fieldConfigs };
-      delete nextConfigs[target];
-      setFieldConfigs(nextConfigs);
-      safeSetStorage("ebukbes_field_configs", JSON.stringify(nextConfigs));
-    }
-
-    publishViewSettingsToFirebase({
-      deletedHeaders: nextDeleted,
-      customColumnOrder: nextOrder,
-      frozenColumns: nextFrozen,
-      hiddenHeaders: nextHidden,
-      fieldConfigs: nextConfigs,
-    });
-
+    publishViewSettingsToFirebase({ deletedHeaders: nextDeleted });
     const deleteFieldPatch = {};
     const nextList = normalizedKpmList.map((row) => {
       const copy = { ...row };
@@ -1812,23 +1313,12 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       deleteFieldPatch[`kpm/${copy.id}/${encodeFbKey(target)}`] = null;
       return copy;
     });
-
     const nextExtra = columns.filter((c) => !BASE_KPM_COLUMNS.includes(c) && c !== target);
     safeSetStorage("ebukbes_kpm", JSON.stringify(nextList));
     safeSetStorage("ebukbes_cols", JSON.stringify(nextExtra));
     onLocalSync?.({ kpmList: nextList, extraColumns: nextExtra });
-
-    if (sortBy === target) {
-      setSortBy("DEFAULT");
-      setSortDir("asc");
-    }
-
-    try {
-      await syncRowsToFirebase([], nextExtra, [], deleteFieldPatch);
-      pushToast("Header Dihapus", `Header "${target}" dihapus dari skema & database.`, "success");
-    } catch (err) {
-      pushToast("Sync Gagal", `Gagal sync hapus header: ${err.message}`, "error");
-    }
+    await syncRowsToFirebase([], nextExtra, [], deleteFieldPatch);
+    pushToast("Header Dihapus", `Header "${target}" dihapus.`, "success");
   };
 
   const resolveScopeRows = (scope) => {
@@ -1841,145 +1331,64 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     e.preventDefault();
     if (!requireCrudAccess("edit massal")) return;
     const targetRows = resolveScopeRows(bulkScope);
-    if (targetRows.length === 0) {
-      pushToast("Cakupan Kosong", "Tidak ada baris pada cakupan edit massal yang dipilih.", "error");
-      return;
-    }
-
+    if (targetRows.length === 0) return;
     const witaNow = getWitaNow();
     const targetIds = new Set(targetRows.map((r) => String(r.id)));
     const updatedRows = normalizedKpmList.map((row) => {
       if (!targetIds.has(String(row.id))) return row;
-      const prevVal = String(getCellValue(row, bulkField) ?? "");
+      const prevVal = String(getKpmCellValue(row, bulkField) ?? "");
       let nextVal = prevVal;
       if (bulkMode === "SET") nextVal = bulkValue;
       else if (bulkMode === "PREFIX") nextVal = `${bulkValue}${prevVal}`;
       else if (bulkMode === "SUFFIX") nextVal = `${prevVal}${bulkValue}`;
-      else if (bulkMode === "REPLACE") {
-        nextVal = bulkReplaceFrom
-          ? prevVal.split(bulkReplaceFrom).join(bulkValue)
-          : prevVal;
-      } else if (bulkMode === "CLEAR") nextVal = "";
-      return smartNormalizeRow({
-        ...row,
-        [bulkField]: nextVal,
-        UPDATE_WITA: witaNow,
-        updatedAt: witaNow,
-      });
+      else if (bulkMode === "REPLACE") nextVal = bulkReplaceFrom ? prevVal.split(bulkReplaceFrom).join(bulkValue) : prevVal;
+      else if (bulkMode === "CLEAR") nextVal = "";
+      return normalizeKpmRow({ ...row, [bulkField]: nextVal, UPDATE_WITA: witaNow, updatedAt: witaNow });
     });
-
-    const { uniqueRows, duplicateIds } = deduplicateKpmRows(updatedRows);
-    safeSetStorage("ebukbes_kpm", JSON.stringify(uniqueRows));
-    onLocalSync?.({ kpmList: uniqueRows });
-
-    try {
-      await syncRowsToFirebase(uniqueRows, null, duplicateIds);
-      pushToast(
-        "Edit Massal Sukses",
-        `${targetIds.size} baris "${bulkField}" diperbarui.`,
-        "success"
-      );
-      setBulkModalOpen(false);
-    } catch (err) {
-      pushToast(
-        "Sync Tertunda",
-        `Perubahan tersimpan lokal, tapi gagal sync Firebase: ${err.message}`,
-        "error"
-      );
-    }
+    safeSetStorage("ebukbes_kpm", JSON.stringify(updatedRows));
+    onLocalSync?.({ kpmList: updatedRows });
+    await syncRowsToFirebase(updatedRows, null, []);
+    setBulkModalOpen(false);
+    pushToast("Edit Massal Sukses", `${targetIds.size} baris diperbarui.`, "success");
   };
 
   const applyMassFormat = async (e) => {
     e.preventDefault();
     if (!requireCrudAccess("format massal")) return;
     const targetRows = resolveScopeRows(formatScope);
-    if (targetRows.length === 0) {
-      pushToast("Cakupan Kosong", "Tidak ada baris yang diformat.", "error");
-      return;
-    }
-
+    if (targetRows.length === 0) return;
     const witaNow = getWitaNow();
     const targetIds = new Set(targetRows.map((r) => String(r.id)));
-    const allSystemHeaders = Array.from(
-      new Set([
-        ...PREFERRED_ORDER,
-        ...columns,
-        ...(extraColumns || []).map(canonicalHeader).filter(Boolean),
-      ])
-    ).filter((h) => !HIDDEN_DISPLAY_HEADERS.has(h));
-
+    const allHeaders = Array.from(new Set([...PREFERRED_ORDER, ...columns])).filter((h) => !HIDDEN_DISPLAY_HEADERS.has(h));
     const updatedRows = normalizedKpmList.map((row) => {
       if (!targetIds.has(String(row.id))) return row;
-      const next = smartNormalizeRow({ ...row });
-
-      for (const col of allSystemHeaders) {
-        const raw = getCellValue(next, col);
+      const next = normalizeKpmRow({ ...row });
+      for (const col of allHeaders) {
+        const raw = getKpmCellValue(next, col);
         if (raw === undefined || raw === null || raw === "") continue;
         let val = String(raw);
         if (trimSpaces) val = val.replace(/\s+/g, " ").trim();
-
-        if (col === "NIK" || col === "NO KK" || col === "NO REK" || col === "NIK PENGURUS PKH") {
+        if (["NIK", "NO KK", "NO REK", "NIK PENGURUS PKH"].includes(col)) {
           if (cleanDigitsId) val = val.replace(/\D+/g, "");
-        } else if (col === "UPDATE_WITA") {
-          val = witaNow;
-        } else if (textCaseMode === "UPPER") val = val.toUpperCase();
+        } else if (col === "UPDATE_WITA") val = witaNow;
+        else if (textCaseMode === "UPPER") val = val.toUpperCase();
         else if (textCaseMode === "TITLE") val = toTitleCase(val);
         else if (textCaseMode === "LOWER") val = val.toLowerCase();
         next[col] = val;
       }
-
-      if (presetKab.trim()) {
-        next["KABUPATEN"] =
-          textCaseMode === "TITLE"
-            ? toTitleCase(presetKab.trim())
-            : presetKab.trim().toUpperCase();
-      }
-      if (presetKec.trim()) {
-        next["KECAMATAN"] =
-          textCaseMode === "TITLE"
-            ? toTitleCase(presetKec.trim())
-            : presetKec.trim().toUpperCase();
-      }
-      if (presetDesa.trim()) {
-        next["DESA/KELURAHAN"] =
-          textCaseMode === "TITLE"
-            ? toTitleCase(presetDesa.trim())
-            : presetDesa.trim().toUpperCase();
-      }
+      if (presetKab.trim()) next["KABUPATEN"] = textCaseMode === "TITLE" ? toTitleCase(presetKab.trim()) : presetKab.trim().toUpperCase();
+      if (presetKec.trim()) next["KECAMATAN"] = textCaseMode === "TITLE" ? toTitleCase(presetKec.trim()) : presetKec.trim().toUpperCase();
+      if (presetDesa.trim()) next["DESA/KELURAHAN"] = textCaseMode === "TITLE" ? toTitleCase(presetDesa.trim()) : presetDesa.trim().toUpperCase();
       if (presetStatus.trim()) next["STATUS"] = presetStatus.trim();
-
       next["UPDATE_WITA"] = witaNow;
       next.updatedAt = witaNow;
-      return smartNormalizeRow(next);
+      return normalizeKpmRow(next);
     });
-
-    const { uniqueRows, duplicateIds } = deduplicateKpmRows(updatedRows);
-    const nextExtra = Array.from(
-      new Set([
-        ...allSystemHeaders.filter((c) => !BASE_KPM_COLUMNS.includes(c)),
-        ...(presetKab.trim() ? ["KABUPATEN"] : []),
-      ])
-    );
-
-    safeSetStorage("ebukbes_kpm", JSON.stringify(uniqueRows));
-    safeSetStorage("ebukbes_cols", JSON.stringify(nextExtra));
-    onLocalSync?.({ kpmList: uniqueRows, extraColumns: nextExtra });
-
-    try {
-      await syncRowsToFirebase(uniqueRows, nextExtra, duplicateIds);
-      pushToast(
-        "Format Massal Sukses",
-        `${uniqueRows.length} baris tersinkron (${duplicateIds.length} duplikat dibersihkan).`,
-        "success"
-      );
-      setFormatModalOpen(false);
-    } catch (err) {
-      pushToast(
-        "Sync Tertunda",
-        `Format tersimpan lokal, tapi gagal sync Firebase: ${err.message}`,
-        "error"
-      );
-    }
+    safeSetStorage("ebukbes_kpm", JSON.stringify(updatedRows));
+    onLocalSync?.({ kpmList: updatedRows });
+    await syncRowsToFirebase(updatedRows, null, []);
+    setFormatModalOpen(false);
+    pushToast("Format Massal Sukses", `${targetIds.size} baris diformat.`, "success");
   };
 
   const handleExcelUpload = async (e) => {
@@ -2000,81 +1409,52 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           file,
           columns.filter((c) => !BASE_KPM_COLUMNS.includes(c))
         );
-        rawRows = (parsed.rows || []).map(smartNormalizeRow);
+        rawRows = (parsed.rows || []).map(normalizeKpmRow);
         rawHeaders = parsed.extraColumns || [];
       }
 
-      const combined = [...normalizedKpmList, ...rawRows];
-      const { uniqueRows, duplicateIds } = deduplicateKpmRows(combined);
-
-      const existingSystemHeaders = new Set([
-        ...(BASE_KPM_COLUMNS || []).map(canonicalHeader),
-        ...(extraColumns || []).map(canonicalHeader),
-        ...columns.map(canonicalHeader),
-      ]);
-
-      const allImportedHeaders = new Set((rawHeaders || []).map(canonicalHeader).filter(Boolean));
-      rawRows.forEach((r) => {
-        Object.keys(r).forEach((k) => {
-          if (!SYSTEM_META_KEYS.has(k)) {
-            const h = canonicalHeader(k);
-            if (h && !HIDDEN_DISPLAY_HEADERS.has(h)) allImportedHeaders.add(h);
-          }
-        });
-      });
-
-      const uploadedHeaders = Array.from(allImportedHeaders).filter(
-        (h) => h && !HIDDEN_DISPLAY_HEADERS.has(h)
+      const uploadedHeaders = Array.from(
+        new Set((rawHeaders || []).map(canonicalKpmHeader).filter((h) => h && !HIDDEN_DISPLAY_HEADERS.has(h)))
       );
 
-      const newlyAddedHeaders = uploadedHeaders.filter((h) => !existingSystemHeaders.has(h));
-
-      let nextDeleted = deletedHeaders;
-      if (uploadedHeaders.length > 0) {
-        const uploadedSet = new Set(uploadedHeaders);
-        nextDeleted = deletedHeaders.filter((h) => !uploadedSet.has(canonicalHeader(h)));
-        setDeletedHeaders(nextDeleted);
-        safeSetStorage("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
-      }
+      const uploadResult = processExcelUploadWithRules(
+        normalizedKpmList,
+        rawRows,
+        Array.from(new Set([...columns, ...uploadedHeaders]))
+      );
 
       const mergedExtra = Array.from(
         new Set([
-          ...(extraColumns || []).map(canonicalHeader).filter(Boolean),
+          ...(extraColumns || []).map(canonicalKpmHeader).filter(Boolean),
           ...columns.filter((c) => !BASE_KPM_COLUMNS.includes(c)),
           ...uploadedHeaders.filter((c) => !BASE_KPM_COLUMNS.includes(c)),
         ])
       );
 
-      const alignedOrder = Array.from(new Set([...PREFERRED_ORDER, ...uploadedHeaders]));
-      setCustomColumnOrder(alignedOrder);
-      safeSetStorage("ebukbes_col_order", JSON.stringify(alignedOrder));
-      publishViewSettingsToFirebase({
-        deletedHeaders: nextDeleted,
-        customColumnOrder: alignedOrder,
-      });
-
-      safeSetStorage("ebukbes_kpm", JSON.stringify(uniqueRows));
+      safeSetStorage("ebukbes_kpm", JSON.stringify(uploadResult.rows));
       safeSetStorage("ebukbes_cols", JSON.stringify(mergedExtra));
-      onLocalSync?.({ kpmList: uniqueRows, extraColumns: mergedExtra });
+      onLocalSync?.({ kpmList: uploadResult.rows, extraColumns: mergedExtra });
 
-      try {
-        await syncRowsToFirebase(uniqueRows, mergedExtra, duplicateIds);
-        const addedInfo =
-          newlyAddedHeaders.length > 0 ? ` · Header baru: ${newlyAddedHeaders.join(", ")}` : "";
-        pushToast(
-          "Import Excel Sukses",
-          `${uniqueRows.length} data unik (${duplicateIds.length} duplikat dibersihkan)${addedInfo}.`,
-          "success"
-        );
-      } catch (err) {
-        pushToast(
-          "Sync Tertunda",
-          `Data terimpor lokal, tapi gagal sync Firebase: ${err.message}`,
-          "error"
-        );
-      }
+      await syncRowsToFirebase(uploadResult.rows, mergedExtra, []);
+
+      const rejectedTotal = uploadResult.rejectedNikCount + uploadResult.rejectedKkNamaCount;
+      const detail = [
+        `${uploadResult.insertedCount} masuk`,
+        uploadResult.backfilledCount > 0 ? `${uploadResult.backfilledCount} lengkapi field kosong` : null,
+        rejectedTotal > 0
+          ? `${rejectedTotal} ditolak (NIK: ${uploadResult.rejectedNikCount}, KK+Nama: ${uploadResult.rejectedKkNamaCount})`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
+      pushToast(
+        rejectedTotal > 0 && uploadResult.insertedCount === 0 ? "Upload Ditolak" : "Import Excel Selesai",
+        detail,
+        rejectedTotal > 0 && uploadResult.insertedCount === 0 ? "error" : "success"
+      );
     } catch (err) {
-      pushToast("Gagal Impor", `Gagal impor: ${err.message}`, "error");
+      pushToast("Gagal Impor", err.message, "error");
     } finally {
       setImporting(false);
       e.target.value = "";
@@ -2084,57 +1464,18 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const handleExportPDF = () => {
     const printCols = effectiveDisplayColumns.slice(0, 12);
     const win = window.open("", "_blank", "width=1200,height=800");
-    if (!win) {
-      pushToast(
-        "Export Diblokir",
-        "Pop-up diblokir browser. Izinkan pop-up untuk export PDF.",
-        "error"
-      );
-      return;
-    }
-
+    if (!win) return;
     const headHtml = `<th>NO</th>${printCols.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}`;
     const bodyHtml = filtered
       .map(
-        (row, idx) => `
-          <tr>
-            <td>${idx + 1}</td>
-            ${printCols.map((c) => `<td>${escapeHtml(getCellValue(row, c) || "-")}</td>`).join("")}
-          </tr>
-        `
+        (row, idx) =>
+          `<tr><td>${idx + 1}</td>${printCols.map((c) => `<td>${escapeHtml(getKpmCellValue(row, c) || "-")}</td>`).join("")}</tr>`
       )
       .join("");
-
-    win.document.write(`
-      <!doctype html>
-      <html>
-        <head>
-          <meta charset="utf-8" />
-          <title>Database KPM - Export PDF</title>
-          <style>
-            @page { size: landscape; margin: 10mm; }
-            body { font-family: Arial, sans-serif; color: #0f172a; font-size: 9px; }
-            h2 { margin: 0 0 4px; font-size: 14px; }
-            p { margin: 0 0 8px; color: #475569; font-size: 9px; }
-            table { width: 100%; border-collapse: collapse; }
-            th, td { border: 1px solid #cbd5e1; padding: 4px 5px; text-align: left; vertical-align: top; }
-            th { background: #0f294a; color: #fff; font-size: 8px; text-transform: uppercase; }
-            tr:nth-child(even) { background: #f8fafc; }
-          </style>
-        </head>
-        <body>
-          <h2>Database KPM (${filtered.length} Data)</h2>
-          <p>Kabupaten: ${escapeHtml(filterKab)} · Kecamatan: ${escapeHtml(filterKec)} · Desa: ${escapeHtml(filterDesa)} · Dicetak: ${escapeHtml(getWitaNow())}</p>
-          <table>
-            <thead><tr>${headHtml}</tr></thead>
-            <tbody>${bodyHtml || `<tr><td colspan="${printCols.length + 1}">Tidak ada data</td></tr>`}</tbody>
-          </table>
-          <script>window.onload = () => { window.print(); };</script>
-        </body>
-      </html>
-    `);
+    win.document.write(
+      `<!doctype html><html><head><style>@page{size:landscape;margin:10mm}table{width:100%;border-collapse:collapse}th,td{border:1px solid #cbd5e1;padding:4px;font-size:9px}</style></head><body><table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table><script>window.onload=()=>window.print()</script></body></html>`
+    );
     win.document.close();
-    pushToast("Export PDF", `Menyiapkan ${filtered.length} baris untuk cetak PDF.`, "info");
   };
 
   const resetFilters = () => {
@@ -2149,7 +1490,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const pageStartIdx = pageSize === "ALL" ? 0 : (currentPage - 1) * pageSize;
 
   return (
-    <div id="kpm" className="space-y-4">
+    <div id="kpm" className="space-y-4 w-full min-w-0">
       <style>{`
         @keyframes toast3dIn {
           0% { opacity: 0; transform: translate3d(28px, -18px, -48px) rotateX(14deg) scale(0.92); }
@@ -2165,117 +1506,62 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         }
         @keyframes adminShake {
           0%, 100% { transform: translateX(0); }
-          20% { transform: translateX(-8px); }
-          40% { transform: translateX(8px); }
-          60% { transform: translateX(-6px); }
-          80% { transform: translateX(6px); }
+          25% { transform: translateX(-8px); }
+          75% { transform: translateX(8px); }
         }
-        .toast-3d {
-          animation: toast3dIn 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
-          box-shadow: 0 22px 50px -12px rgba(2, 6, 23, 0.9), 0 0 0 1px rgba(255,255,255,0.1) inset, 0 8px 0 -4px rgba(15, 23, 42, 0.75);
-        }
-        .toast-bar {
-          transform-origin: left center;
-          animation: toastProgress var(--toast-ms, 5000ms) linear forwards;
-        }
-        .admin-modal-anim {
-          animation: adminModalPop 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
-        }
-        .admin-shake {
-          animation: adminShake 0.42s ease-in-out;
-        }
-        .kpm-scroll-box {
-          -webkit-overflow-scrolling: touch;
-          overscroll-behavior-x: contain;
-          overscroll-behavior-y: auto;
-          touch-action: pan-x pan-y;
-        }
-        .kpm-sticky-cell {
-          touch-action: pan-x pan-y;
-        }
+        .toast-3d { animation: toast3dIn 0.3s cubic-bezier(0.22, 1, 0.36, 1) both; }
+        .toast-bar { transform-origin: left center; animation: toastProgress var(--toast-ms, 5000ms) linear forwards; }
+        .admin-modal-anim { animation: adminModalPop 0.28s cubic-bezier(0.16, 1, 0.3, 1) both; }
+        .admin-shake { animation: adminShake 0.42s ease-in-out; }
+        .kpm-scroll-box { -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; touch-action: pan-x pan-y; }
       `}</style>
 
       {adminModalOpen && (
         <div className="fixed inset-0 z-[130] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div
-            className={`admin-modal-anim ${
-              adminErrorShake ? "admin-shake" : ""
-            } glass-blue w-full max-w-sm rounded-3xl p-6 border border-amber-400/40 shadow-[0_28px_70px_rgba(2,6,23,0.9)] space-y-4`}
-          >
+          <div className={`admin-modal-anim ${adminErrorShake ? "admin-shake" : ""} glass-blue w-full max-w-sm rounded-3xl p-6 border border-amber-400/40 space-y-4`}>
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-400/25 to-orange-500/20 border border-amber-300/50 flex items-center justify-center text-amber-300 shadow-inner">
+                <div className="w-11 h-11 rounded-2xl bg-amber-400/20 border border-amber-300/50 flex items-center justify-center text-amber-300">
                   <KeyRound className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-extrabold text-white tracking-wide">
-                    Masuk Mode Admin
-                  </h3>
-                  <p className="text-[11px] text-blue-200/80">
-                    Buka ceklis, tambah, edit massal, kolom & hapus
-                  </p>
+                  <h3 className="text-base font-extrabold text-white">Masuk Mode Admin</h3>
+                  <p className="text-[11px] text-blue-200/80">Buka ceklis, tambah, upload & hapus</p>
                 </div>
               </div>
-              <button
-                type="button"
-                aria-label="Tutup modal Admin"
-                onClick={() => {
-                  pendingAdminActionRef.current = null;
-                  setAdminModalOpen(false);
-                }}
-                className="p-1 rounded-lg text-blue-200 hover:text-white hover:bg-white/10"
-              >
+              <button type="button" onClick={() => setAdminModalOpen(false)} className="p-1 text-blue-200 hover:text-white">
                 <X className="w-4 h-4" />
               </button>
             </div>
-
             <form onSubmit={handleSubmitAdminPin} className="space-y-3">
               <div className="relative">
                 <input
                   type={adminShowPin ? "text" : "password"}
                   inputMode="numeric"
                   autoFocus
-                  maxLength={12}
                   value={adminPinInput}
                   onChange={(e) => {
                     setAdminPinInput(e.target.value);
                     if (adminErrorText) setAdminErrorText("");
                   }}
-                  placeholder="Masukkan kode akses Admin..."
-                  className="w-full px-3.5 py-2.5 pr-10 rounded-xl bg-slate-950/85 border border-amber-300/35 text-sm text-white tracking-widest focus:outline-none focus:border-amber-400"
+                  placeholder="Masukkan kode Admin..."
+                  className="w-full px-3.5 py-2.5 pr-10 rounded-xl bg-slate-950/85 border border-amber-300/35 text-sm text-white"
                 />
-                <button
-                  type="button"
-                  onClick={() => setAdminShowPin((v) => !v)}
-                  className="absolute right-2.5 top-2.5 text-blue-200/75 hover:text-white"
-                  title={adminShowPin ? "Sembunyikan kode" : "Lihat kode"}
-                >
+                <button type="button" onClick={() => setAdminShowPin((v) => !v)} className="absolute right-2.5 top-2.5 text-blue-200/75 hover:text-white">
                   {adminShowPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
-
               {adminErrorText && (
                 <div className="px-3 py-2 rounded-xl bg-rose-500/20 border border-rose-400/45 text-rose-200 text-[11px] flex items-center gap-1.5">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                   <span>{adminErrorText}</span>
                 </div>
               )}
-
-              <div className="flex justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    pendingAdminActionRef.current = null;
-                    setAdminModalOpen(false);
-                  }}
-                  className="px-4 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-xs text-slate-200"
-                >
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setAdminModalOpen(false)} className="px-4 py-2 rounded-xl bg-slate-800 text-xs text-slate-200">
                   Batal
                 </button>
-                <button
-                  type="submit"
-                  className="btn-orange-gloss px-5 py-2 rounded-xl text-xs font-bold text-white inline-flex items-center gap-1.5 shadow-lg"
-                >
+                <button type="submit" className="btn-orange-gloss px-5 py-2 rounded-xl text-xs font-bold text-white inline-flex items-center gap-1.5">
                   <Unlock className="w-3.5 h-3.5" /> Buka Admin
                 </button>
               </div>
@@ -2285,183 +1571,91 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       )}
 
       {toasts.length > 0 && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed top-4 right-4 z-[140] flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2rem)] pointer-events-none [perspective:900px]"
-        >
+        <div role="status" aria-live="polite" className="fixed top-4 right-4 z-[140] flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2rem)] pointer-events-none">
           {toasts.map((t) => (
             <div
               key={t.id}
               style={{ "--toast-ms": `${t.duration || 5000}ms` }}
               className={`toast-3d relative overflow-hidden pointer-events-auto p-3.5 rounded-2xl border backdrop-blur-xl flex items-start gap-2.5 text-xs ${
                 t.variant === "error"
-                  ? "bg-gradient-to-br from-rose-950/95 to-red-900/90 border-rose-400/60 text-rose-100"
+                  ? "bg-rose-950/95 border-rose-400/60 text-rose-100"
                   : t.variant === "info"
-                  ? "bg-gradient-to-br from-cyan-950/95 to-sky-900/90 border-cyan-400/60 text-cyan-100"
-                  : "bg-gradient-to-br from-emerald-950/95 to-teal-900/90 border-emerald-400/60 text-emerald-100"
+                  ? "bg-cyan-950/95 border-cyan-400/60 text-cyan-100"
+                  : "bg-emerald-950/95 border-emerald-400/60 text-emerald-100"
               }`}
             >
-              {t.variant === "error" ? (
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-300" />
-              )}
+              {t.variant === "error" ? <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" /> : <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-300" />}
               <div className="flex-1 min-w-0">
-                <div className="font-extrabold tracking-wide flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 opacity-80" /> {t.title}
-                </div>
+                <div className="font-extrabold flex items-center gap-1"><Sparkles className="w-3 h-3 opacity-80" /> {t.title}</div>
                 <div className="opacity-90 break-words mt-0.5">{t.message}</div>
               </div>
-              <button
-                type="button"
-                aria-label="Tutup notifikasi"
-                onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
-                className="opacity-70 hover:opacity-100"
-              >
+              <button type="button" onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))} className="opacity-70 hover:opacity-100">
                 <X className="w-3.5 h-3.5" />
               </button>
-              <span
-                className={`toast-bar absolute bottom-0 left-0 right-0 h-[3px] ${
-                  t.variant === "error"
-                    ? "bg-rose-400/80"
-                    : t.variant === "info"
-                    ? "bg-cyan-300/80"
-                    : "bg-emerald-300/80"
-                }`}
-              />
+              <span className="toast-bar absolute bottom-0 left-0 right-0 h-[3px] bg-white/40" />
             </div>
           ))}
         </div>
       )}
 
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-bold text-white flex flex-wrap items-center gap-2">
-            <span>
-              Database KPM ({filtered.length} / {normalizedKpmList.length})
-            </span>
+      {/* Header Card */}
+      <div className="glass-blue rounded-2xl p-4 border border-cyan-400/20 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-base sm:text-lg font-bold text-white flex flex-wrap items-center gap-2">
+            <span>Database KPM ({filtered.length} / {normalizedKpmList.length})</span>
             <button
               type="button"
               onClick={handleToggleLock}
-              className={`px-2.5 py-1 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 border transition-all duration-300 shadow-md ${
+              className={`px-2.5 py-1 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 border ${
                 isCrudUnlocked
-                  ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/45 hover:bg-emerald-500/30 ring-2 ring-emerald-400/25"
-                  : "bg-slate-900/90 text-amber-300 border-amber-400/45 hover:bg-slate-800 hover:scale-[1.02]"
+                  ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/45"
+                  : "bg-slate-900/90 text-amber-300 border-amber-400/45"
               }`}
-              title={
-                isCrudUnlocked ? "Klik untuk mengunci aksi Admin" : "Klik untuk membuka aksi Admin"
-              }
             >
-              {isCrudUnlocked ? (
-                <Unlock className="w-3.5 h-3.5 animate-pulse" />
-              ) : (
-                <Lock className="w-3.5 h-3.5" />
-              )}
+              {isCrudUnlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
               {isCrudUnlocked ? "Admin Aktif" : "Mode View"}
             </button>
-            {(loadingDb || busySync) && (
-              <span className="text-xs text-cyan-300 font-normal"> · Sinkronisasi...</span>
-            )}
+            {(loadingDb || busySync) && <span className="text-xs text-cyan-300 font-normal">· Sinkronisasi...</span>}
           </h2>
-          <p className="text-xs text-blue-200/80">
-            {effectiveDisplayColumns.length} Tampil · {hiddenHeaders.length} Hidden ·{" "}
-            {frozenColumns.length} Freeze ({frozenColumns.join(", ") || "tidak ada"}) · Klik nama
-            untuk edit langsung ·{" "}
-            {isCrudUnlocked ? "Mode Admin Penuh" : "Aksi Massal & Hapus Terkunci"}
+          <p className="text-[11px] sm:text-xs text-blue-200/80 truncate">
+            {effectiveDisplayColumns.length} Tampil · {hiddenHeaders.length} Hidden · {frozenColumns.length} Freeze ({frozenColumns.join(", ") || "tidak ada"})
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-1.5 sm:gap-2 shrink-0">
           {isCrudUnlocked && (
             <>
-              <button
-                type="button"
-                onClick={openCreate}
-                className="btn-orange-gloss px-3.5 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5"
-              >
+              <button type="button" onClick={openCreate} className="btn-orange-gloss px-3 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5">
                 <Plus className="w-4 h-4" /> Tambah KPM
               </button>
-              <button
-                type="button"
-                onClick={handleDeduplicateNow}
-                className="px-3.5 py-2 rounded-xl bg-teal-600/85 hover:bg-teal-500 border border-teal-300/30 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-              >
+              <button type="button" onClick={handleDeduplicateNow} className="px-3 py-2 rounded-xl bg-teal-600/85 hover:bg-teal-500 text-white text-xs font-semibold inline-flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4" /> Cek Anti-Ganda
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setBulkScope(selectedIds.length > 0 ? "SELECTED" : "FILTERED");
-                  setBulkModalOpen(true);
-                }}
-                className="px-3.5 py-2 rounded-xl bg-indigo-600/85 hover:bg-indigo-500 border border-indigo-300/30 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-              >
+              <button type="button" onClick={() => { setBulkScope(selectedIds.length > 0 ? "SELECTED" : "FILTERED"); setBulkModalOpen(true); }} className="px-3 py-2 rounded-xl bg-indigo-600/85 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5">
                 <Layers className="w-4 h-4" /> Edit Massal
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setFormatScope(selectedIds.length > 0 ? "SELECTED" : "ALL");
-                  setFormatModalOpen(true);
-                }}
-                className="px-3.5 py-2 rounded-xl bg-amber-500/90 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5"
-              >
+              <button type="button" onClick={() => { setFormatScope(selectedIds.length > 0 ? "SELECTED" : "ALL"); setFormatModalOpen(true); }} className="px-3 py-2 rounded-xl bg-amber-500/90 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5">
                 <Wand2 className="w-4 h-4" /> Format Data
               </button>
-              <button
-                type="button"
-                onClick={() => setShowColsPanel((v) => !v)}
-                className="glass-blue px-3.5 py-2 rounded-xl text-blue-100 text-xs font-semibold inline-flex items-center gap-1.5"
-              >
+              <button type="button" onClick={() => setShowColsPanel((v) => !v)} className="glass-blue px-3 py-2 rounded-xl text-blue-100 text-xs font-semibold inline-flex items-center gap-1.5">
                 <Columns className="w-4 h-4 text-orange-400" /> Kolom & Freeze
               </button>
-              <label className="px-3.5 py-2 rounded-xl bg-blue-600/80 hover:bg-blue-500 border border-blue-300/30 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-                <Upload className="w-4 h-4" />
-                {importing ? "Mapping..." : "Upload Excel"}
-                <input
-                  type="file"
-                  accept=".xlsx,.xls,.csv"
-                  onChange={handleExcelUpload}
-                  className="hidden"
-                />
+              <label className="px-3 py-2 rounded-xl bg-blue-600/80 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                <Upload className="w-4 h-4" /> {importing ? "Mapping..." : "Upload Excel"}
+                <input type="file" accept=".xlsx,.xls,.csv" onChange={handleExcelUpload} className="hidden" />
               </label>
-              <button
-                type="button"
-                onClick={handleDeleteAll}
-                disabled={normalizedKpmList.length === 0}
-                className="px-3 py-2 rounded-xl bg-red-900/70 hover:bg-red-800 disabled:opacity-40 border border-red-400/30 text-red-100 text-xs font-semibold"
-              >
+              <button type="button" onClick={handleDeleteAll} disabled={normalizedKpmList.length === 0} className="px-3 py-2 rounded-xl bg-red-900/70 hover:bg-red-800 disabled:opacity-40 text-red-100 text-xs font-semibold">
                 Hapus Semua
               </button>
             </>
           )}
-
-          <button
-            type="button"
-            onClick={handleExportPDF}
-            className="px-3 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1"
-          >
+          <button type="button" onClick={handleExportPDF} className="px-3 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1">
             <Printer className="w-3.5 h-3.5" /> PDF
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              exportRowsToExcel(filtered, effectiveDisplayColumns);
-              pushToast("Export XLSX", `${filtered.length} baris diekspor ke Excel.`, "success");
-            }}
-            className="px-3 py-2 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1"
-          >
+          <button type="button" onClick={() => { exportRowsToExcel(filtered, effectiveDisplayColumns); pushToast("Export XLSX", `${filtered.length} baris diekspor.`, "success"); }} className="px-3 py-2 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1">
             <Download className="w-3.5 h-3.5" /> XLSX
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              exportRowsToCSV(filtered, effectiveDisplayColumns);
-              pushToast("Export CSV", `${filtered.length} baris diekspor ke CSV.`, "success");
-            }}
-            className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-blue-300/20 text-blue-100 text-xs font-semibold"
-          >
+          <button type="button" onClick={() => { exportRowsToCSV(filtered, effectiveDisplayColumns); pushToast("Export CSV", `${filtered.length} baris diekspor.`, "success"); }} className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-blue-100 text-xs font-semibold">
             CSV
           </button>
         </div>
@@ -2471,343 +1665,117 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="font-semibold text-amber-200">{selectedIds.length} baris KPM diceklis</div>
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setBulkScope("SELECTED");
-                setBulkModalOpen(true);
-              }}
-              className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold"
-            >
-              Edit Baris Terpilih
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setFormatScope("SELECTED");
-                setFormatModalOpen(true);
-              }}
-              className="px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold"
-            >
-              Format Baris Terpilih
-            </button>
-            <button
-              type="button"
-              onClick={handleDeleteSelected}
-              className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-semibold"
-            >
-              Hapus Terpilih ({selectedIds.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedIds([])}
-              className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200"
-            >
-              Batal Ceklis
-            </button>
+            <button type="button" onClick={() => { setBulkScope("SELECTED"); setBulkModalOpen(true); }} className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold">Edit Terpilih</button>
+            <button type="button" onClick={() => { setFormatScope("SELECTED"); setFormatModalOpen(true); }} className="px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold">Format Terpilih</button>
+            <button type="button" onClick={handleDeleteSelected} className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-semibold">Hapus ({selectedIds.length})</button>
+            <button type="button" onClick={() => setSelectedIds([])} className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200">Batal</button>
           </div>
         </div>
       )}
 
       {isCrudUnlocked && showColsPanel && (
-        <div className="glass-blue p-4 rounded-2xl space-y-4">
+        <div className="glass-blue p-4 rounded-2xl space-y-3 border border-cyan-400/20">
           <form onSubmit={addColumnToSystem} className="flex flex-col sm:flex-row gap-2">
-            <input
-              required
-              value={newColName}
-              onChange={(e) => setNewColName(e.target.value)}
-              placeholder="Tambah header baru (Admin)..."
-              className="flex-1 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white"
-            />
-            <button
-              type="submit"
-              className="btn-orange-gloss px-4 py-2 rounded-xl text-xs font-semibold text-white"
-            >
-              + Tambah Header
-            </button>
+            <input required value={newColName} onChange={(e) => setNewColName(e.target.value)} placeholder="Tambah header baru..." className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white" />
+            <button type="submit" className="btn-orange-gloss px-4 py-2 rounded-xl text-xs font-semibold text-white shrink-0">+ Tambah Header</button>
           </form>
-
           <form onSubmit={handleRenameColumn} className="flex flex-col sm:flex-row gap-2">
-            <select
-              value={renameTarget}
-              onChange={(e) => {
-                setRenameTarget(e.target.value);
-                setRenameValue(e.target.value);
-              }}
-              className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-xs text-white"
-            >
-              {columns.map((c) => (
-                <option key={c} value={c}>
-                  Edit Header: {c}
-                </option>
-              ))}
+            <select value={renameTarget} onChange={(e) => { setRenameTarget(e.target.value); setRenameValue(e.target.value); }} className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-xs text-white">
+              {columns.map((c) => <option key={c} value={c}>Edit Header: {c}</option>)}
             </select>
-            <input
-              value={renameValue}
-              onChange={(e) => setRenameValue(e.target.value)}
-              placeholder="Nama header baru (Admin)..."
-              className="flex-1 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white"
-            />
-            <button
-              type="submit"
-              className="px-4 py-2 rounded-xl bg-blue-600 text-xs font-semibold text-white"
-            >
-              Simpan Edit Header
-            </button>
+            <input value={renameValue} onChange={(e) => setRenameValue(e.target.value)} placeholder="Nama header baru..." className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white" />
+            <button type="submit" className="px-4 py-2 rounded-xl bg-blue-600 text-xs font-semibold text-white shrink-0">Simpan Edit</button>
           </form>
-
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-blue-200">
-              <span>
-                Urutan, Freeze & Hide Header:{" "}
-                <Pin className="w-3 h-3 inline text-amber-300" /> Freeze ·{" "}
-                <Eye className="w-3 h-3 inline text-sky-300" /> Hide/Show · &lt; &gt; Geser
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {hiddenHeaders.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHiddenHeaders([]);
-                      safeRemoveStorage("ebukbes_hidden_cols");
-                      publishViewSettingsToFirebase({ hiddenHeaders: [] });
-                      pushToast(
-                        "Header Ditampilkan",
-                        "Semua header yang di-hide dimunculkan kembali.",
-                        "success"
-                      );
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/30 text-sky-200 hover:bg-sky-500/30"
-                  >
-                    Tampilkan Semua ({hiddenHeaders.length})
-                  </button>
-                )}
-                {frozenColumns.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFrozenColumns([]);
-                      safeRemoveStorage("ebukbes_frozen_cols");
-                      publishViewSettingsToFirebase({ frozenColumns: [] });
-                      pushToast("Freeze Dilepas", "Semua Freeze kolom dilepas.", "info");
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/30 text-amber-200 hover:bg-amber-500/30"
-                  >
-                    Lepas Semua Freeze
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={resetColumnOrder}
-                  className="px-2.5 py-1 rounded-lg bg-slate-900 border border-white/15 hover:bg-slate-800"
-                >
-                  Reset Urutan
-                </button>
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {columns.map((c, idx) => {
-                const isFrozen = frozenSet.has(c);
-                const isHidden = hiddenHeadersSet.has(c);
-                return (
-                  <span
-                    key={c}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] ${
-                      isHidden
-                        ? "bg-slate-900/60 border-slate-600/40 text-slate-400 line-through"
-                        : isFrozen
-                        ? "bg-amber-500/20 border-amber-400/50 text-amber-100"
-                        : "bg-slate-950/80 border-white/10 text-blue-100"
-                    }`}
-                  >
-                    <span className="text-orange-300 font-semibold no-underline">{idx + 1}.</span>
-                    <span>{c}</span>
-                    <button
-                      type="button"
-                      onClick={() => toggleFreezeColumn(c)}
-                      className={
-                        isFrozen
-                          ? "text-amber-300 hover:text-white"
-                          : "text-slate-400 hover:text-amber-300"
-                      }
-                      title={isFrozen ? `Lepas Freeze ${c}` : `Freeze ${c}`}
-                    >
-                      {isFrozen ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => toggleHideColumn(c)}
-                      className={
-                        isHidden
-                          ? "text-sky-300 hover:text-white"
-                          : "text-slate-400 hover:text-sky-300"
-                      }
-                      title={isHidden ? `Munculkan ${c}` : `Sembunyikan ${c}`}
-                    >
-                      {isHidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={idx === 0}
-                      onClick={() => moveColumnOrder(c, -1)}
-                      className="disabled:opacity-30 hover:text-amber-300"
-                      title="Geser ke kiri"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={idx === columns.length - 1}
-                      onClick={() => moveColumnOrder(c, 1)}
-                      className="disabled:opacity-30 hover:text-amber-300"
-                      title="Geser ke kanan"
-                    >
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteHeader(c)}
-                      className="text-red-300 hover:text-red-200"
-                      title={`Hapus header ${c}`}
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
-                );
-              })}
-            </div>
+          <div className="flex flex-wrap gap-1.5">
+            {columns.map((c, idx) => {
+              const isFrozen = frozenSet.has(c);
+              const isHidden = hiddenHeadersSet.has(c);
+              return (
+                <span key={c} className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] ${isHidden ? "bg-slate-900/60 border-slate-600/40 text-slate-400 line-through" : isFrozen ? "bg-amber-500/20 border-amber-400/50 text-amber-100" : "bg-slate-950/80 border-white/10 text-blue-100"}`}>
+                  <span className="text-orange-300 font-semibold no-underline">{idx + 1}.</span>
+                  <span>{c}</span>
+                  <button type="button" onClick={() => toggleFreezeColumn(c)} className={isFrozen ? "text-amber-300" : "text-slate-400 hover:text-amber-300"}>{isFrozen ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}</button>
+                  <button type="button" onClick={() => toggleHideColumn(c)} className={isHidden ? "text-sky-300" : "text-slate-400 hover:text-sky-300"}>{isHidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}</button>
+                  <button type="button" disabled={idx === 0} onClick={() => moveColumnOrder(c, -1)} className="disabled:opacity-30"><ChevronLeft className="w-3.5 h-3.5" /></button>
+                  <button type="button" disabled={idx === columns.length - 1} onClick={() => moveColumnOrder(c, 1)} className="disabled:opacity-30"><ChevronRight className="w-3.5 h-3.5" /></button>
+                  <button type="button" onClick={() => handleDeleteHeader(c)} className="text-red-300 hover:text-red-200"><X className="w-3 h-3" /></button>
+                </span>
+              );
+            })}
+            {hiddenHeaders.length > 0 && (
+              <button type="button" onClick={resetColumnOrder} className="px-2.5 py-1 rounded-lg bg-slate-900 border border-white/15 text-[11px]">Reset Urutan</button>
+            )}
           </div>
         </div>
       )}
 
-      <div className="flex flex-col lg:flex-row gap-2">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-blue-200/70 absolute left-3 top-2.5" />
+      {/* Search & Filter Card (Anti Terpotong di Semua Device) */}
+      <div className="glass-blue rounded-2xl p-3 border border-cyan-400/20 space-y-2.5">
+        <div className="relative w-full min-w-0">
+          <Search className="w-4 h-4 text-blue-200/70 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari semua kolom (NO KK, NIK, NAMA, KABUPATEN, KECAMATAN, DESA/KELURAHAN)..."
-            className="w-full pl-9 pr-3 py-2 rounded-xl glass-blue text-xs text-white focus:outline-none focus:border-cyan-400"
+            placeholder="Cari NO KK, NIK, NAMA, KABUPATEN, KECAMATAN, DESA/KELURAHAN..."
+            className="w-full min-w-0 pl-9 pr-9 py-2.5 rounded-xl bg-slate-950/75 border border-cyan-400/25 text-xs text-white focus:outline-none focus:border-cyan-400"
           />
-        </div>
-        <select
-          value={`${sortBy}:${sortDir}`}
-          onChange={(e) => {
-            const [by, dir] = e.target.value.split(":");
-            setSortBy(by);
-            setSortDir(dir || "asc");
-          }}
-          className="px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
-        >
-          <option value="DEFAULT:asc">Sort: Urutan Asli</option>
-          <option value="KECAMATAN:asc">Sort: Kecamatan + Nama (A → Z)</option>
-          <option value="KECAMATAN:desc">Sort: Kecamatan + Nama (Z → A)</option>
-          <option value="NAMA:asc">Sort: Abjad Nama (A → Z)</option>
-          <option value="NAMA:desc">Sort: Abjad Nama (Z → A)</option>
-          <option value="DATE:desc">Sort: Tanggal Terbaru</option>
-          <option value="DATE:asc">Sort: Tanggal Terlama</option>
-          <option value="DESA/KELURAHAN:asc">Sort: Desa/Kelurahan (A → Z)</option>
-        </select>
-        <select
-          value={filterKab}
-          onChange={(e) => setFilterKab(e.target.value)}
-          className="px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
-        >
-          {kabOptions.map((k) => (
-            <option key={k} value={k}>
-              {k === "SEMUA" ? "Semua Kabupaten" : k}
-            </option>
-          ))}
-        </select>
-        <select
-          value={filterKec}
-          onChange={(e) => setFilterKec(e.target.value)}
-          className="px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
-        >
-          {kecOptions.map((k) => (
-            <option key={k} value={k}>
-              {k === "SEMUA" ? "Semua Kecamatan" : k}
-            </option>
-          ))}
-        </select>
-        <select
-          value={filterDesa}
-          onChange={(e) => setFilterDesa(e.target.value)}
-          className="px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
-        >
-          {desaOptions.map((d) => (
-            <option key={d} value={d}>
-              {d === "SEMUA" ? "Semua Desa/Kelurahan" : d}
-            </option>
-          ))}
-        </select>
-        <div className="flex items-center gap-1 bg-[#0B2246] border border-cyan-400/25 rounded-xl p-1">
-          {PAGE_SIZE_OPTIONS.map((opt) => (
-            <button
-              key={String(opt)}
-              type="button"
-              onClick={() => {
-                setPageSize(opt);
-                safeSetStorage("ebukbes_kpm_pagesize", String(opt));
-                publishViewSettingsToFirebase({ pageSize: opt });
-              }}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
-                pageSize === opt
-                  ? "bg-cyan-400 text-slate-950 shadow"
-                  : "text-blue-200 hover:bg-white/10"
-              }`}
-            >
-              {opt === "ALL" ? "Semua" : opt}
+          {search && (
+            <button type="button" onClick={() => setSearch("")} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-blue-200/70 hover:text-white">
+              <X className="w-4 h-4" />
             </button>
-          ))}
+          )}
         </div>
-        {(search ||
-          sortBy !== "DEFAULT" ||
-          filterKab !== "SEMUA" ||
-          filterKec !== "SEMUA" ||
-          filterDesa !== "SEMUA") && (
-          <button
-            type="button"
-            onClick={resetFilters}
-            className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-xs text-slate-200 inline-flex items-center gap-1"
-          >
-            <RotateCcw className="w-3.5 h-3.5" /> Reset
-          </button>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+          <select value={`${sortBy}:${sortDir}`} onChange={(e) => { const [by, dir] = e.target.value.split(":"); setSortBy(by); setSortDir(dir || "asc"); }} className="w-full min-w-0 px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white">
+            <option value="DEFAULT:asc">Sort: Urutan Asli</option>
+            <option value="KECAMATAN:asc">Sort: Kecamatan + Nama (A → Z)</option>
+            <option value="KECAMATAN:desc">Sort: Kecamatan + Nama (Z → A)</option>
+            <option value="NAMA:asc">Sort: Abjad Nama (A → Z)</option>
+            <option value="NAMA:desc">Sort: Abjad Nama (Z → A)</option>
+            <option value="DATE:desc">Sort: Tanggal Terbaru</option>
+            <option value="DATE:asc">Sort: Tanggal Terlama</option>
+            <option value="DESA/KELURAHAN:asc">Sort: Desa/Kelurahan (A → Z)</option>
+          </select>
+          <select value={filterKab} onChange={(e) => setFilterKab(e.target.value)} className="w-full min-w-0 px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white">
+            {kabOptions.map((k) => <option key={k} value={k}>{k === "SEMUA" ? "Semua Kabupaten" : k}</option>)}
+          </select>
+          <select value={filterKec} onChange={(e) => setFilterKec(e.target.value)} className="w-full min-w-0 px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white">
+            {kecOptions.map((k) => <option key={k} value={k}>{k === "SEMUA" ? "Semua Kecamatan" : k}</option>)}
+          </select>
+          <select value={filterDesa} onChange={(e) => setFilterDesa(e.target.value)} className="w-full min-w-0 px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white">
+            {desaOptions.map((d) => <option key={d} value={d}>{d === "SEMUA" ? "Semua Desa/Kelurahan" : d}</option>)}
+          </select>
+          <div className="flex items-center gap-1 bg-[#0B2246] border border-cyan-400/25 rounded-xl p-1">
+            {PAGE_SIZE_OPTIONS.map((opt) => (
+              <button key={String(opt)} type="button" onClick={() => { setPageSize(opt); safeSetStorage("ebukbes_kpm_pagesize", String(opt)); publishViewSettingsToFirebase({ pageSize: opt }); }} className={`flex-1 px-2 py-1 rounded-lg text-[11px] font-bold ${pageSize === opt ? "bg-cyan-400 text-slate-950" : "text-blue-200 hover:bg-white/10"}`}>
+                {opt === "ALL" ? "Semua" : opt}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {(search || sortBy !== "DEFAULT" || filterKab !== "SEMUA" || filterKec !== "SEMUA" || filterDesa !== "SEMUA") && (
+          <div className="flex justify-end">
+            <button type="button" onClick={resetFilters} className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-xs text-slate-200 inline-flex items-center gap-1">
+              <RotateCcw className="w-3.5 h-3.5" /> Reset Filter
+            </button>
+          </div>
         )}
       </div>
 
-      <div className="glass-blue rounded-2xl border border-cyan-400/20 shadow-2xl">
-        <div ref={tableScrollRef} className="kpm-scroll-box w-full overflow-x-auto overflow-y-visible">
+      {/* Table Card */}
+      <div className="glass-blue rounded-2xl border border-cyan-400/20 shadow-2xl overflow-hidden">
+        <div ref={tableScrollRef} className="kpm-scroll-box w-full overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse min-w-[680px]">
             <thead className="bg-[#0A244D] text-orange-200 uppercase text-[10px] tracking-wider">
               <tr>
                 {isCrudUnlocked && (
-                  <th
-                    style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
-                    className="kpm-sticky-cell p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-30 bg-[#0A244D]"
-                  >
-                    <button
-                      type="button"
-                      onClick={toggleSelectAllFiltered}
-                      className="text-orange-200 hover:text-white"
-                      title="Pilih semua hasil filter"
-                    >
-                      {allFilteredSelected ? (
-                        <CheckSquare className="w-4 h-4" />
-                      ) : (
-                        <Square className="w-4 h-4" />
-                      )}
-                    </button>
+                  <th style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }} className="p-2.5 border-b border-r border-blue-300/15 sticky z-30 bg-[#0A244D]">
+                    <button type="button" onClick={toggleSelectAllFiltered}>{allFilteredSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}</button>
                   </th>
                 )}
-                <th
-                  style={{
-                    width: NO_COL_WIDTH,
-                    minWidth: NO_COL_WIDTH,
-                    left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0,
-                  }}
-                  className="kpm-sticky-cell p-2.5 sm:p-3 border-b border-r border-blue-300/15 sticky z-30 bg-[#0A244D]"
-                >
+                <th style={{ width: NO_COL_WIDTH, minWidth: NO_COL_WIDTH, left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0 }} className="p-2.5 border-b border-r border-blue-300/15 sticky z-30 bg-[#0A244D]">
                   NO
                 </th>
                 {effectiveDisplayColumns.map((col) => {
@@ -2822,109 +1790,23 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                       onDragStart={() => setDragCol(col)}
                       onDragOver={(e) => e.preventDefault()}
                       onDrop={() => handleDropColumn(col)}
-                      style={{
-                        width: colW,
-                        minWidth: colW,
-                        ...(isFrozen ? { left: effectiveFrozenLeftMap[col] } : {}),
-                      }}
-                      className={`kpm-sticky-cell p-2.5 sm:p-3 border-b border-blue-300/20 whitespace-nowrap group ${
-                        isCrudUnlocked && !isCompactViewport
-                          ? "cursor-grab active:cursor-grabbing"
-                          : ""
-                      } ${
-                        isFrozen
-                          ? "sticky z-30 bg-[#0F2F63] border-r border-amber-400/45 shadow-[2px_0_8px_rgba(2,6,23,0.55)]"
-                          : "bg-[#0A244D]"
-                      }`}
+                      style={{ width: colW, minWidth: colW, ...(isFrozen ? { left: effectiveFrozenLeftMap[col] } : {}) }}
+                      className={`p-2.5 border-b border-blue-300/20 whitespace-nowrap group ${isFrozen ? "sticky z-30 bg-[#0F2F63] border-r border-amber-400/45 shadow-[2px_0_8px_rgba(2,6,23,0.55)]" : "bg-[#0A244D]"}`}
                     >
                       <div className="flex items-center justify-between gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleHeaderSort(col)}
-                          className="inline-flex items-center gap-1 hover:text-white truncate"
-                          title={
-                            col === "KECAMATAN"
-                              ? "Urutkan Kecamatan lalu Nama sesuai abjad"
-                              : `Urutkan berdasarkan ${col}`
-                          }
-                        >
+                        <button type="button" onClick={() => handleHeaderSort(col)} className="inline-flex items-center gap-1 hover:text-white truncate">
                           <span>{col}</span>
-                          {isSorted ? (
-                            sortDir === "asc" ? (
-                              <ArrowUp className="w-3 h-3 text-amber-300 shrink-0" />
-                            ) : (
-                              <ArrowDown className="w-3 h-3 text-amber-300 shrink-0" />
-                            )
-                          ) : (
-                            <ArrowUpDown className="w-3 h-3 opacity-50 group-hover:opacity-100 shrink-0" />
-                          )}
+                          {isSorted ? (sortDir === "asc" ? <ArrowUp className="w-3 h-3 text-amber-300 shrink-0" /> : <ArrowDown className="w-3 h-3 text-amber-300 shrink-0" />) : <ArrowUpDown className="w-3 h-3 opacity-50 group-hover:opacity-100 shrink-0" />}
                         </button>
-
                         <div className="inline-flex items-center gap-0.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => toggleFreezeColumn(col)}
-                            className={`p-0.5 rounded transition ${
-                              isFrozen
-                                ? "text-amber-300 hover:text-white"
-                                : "opacity-65 hover:opacity-100 text-blue-200"
-                            }`}
-                            title={isFrozen ? `Lepas Freeze ${col}` : `Bekukan ${col}`}
-                          >
-                            {isFrozen ? (
-                              <PinOff className="w-3 h-3" />
-                            ) : (
-                              <Pin className="w-3 h-3" />
-                            )}
-                          </button>
+                          <button type="button" onClick={() => toggleFreezeColumn(col)} className={isFrozen ? "text-amber-300" : "opacity-65 hover:opacity-100 text-blue-200"}>{isFrozen ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}</button>
                           {isCrudUnlocked && (
                             <>
-                              <button
-                                type="button"
-                                onClick={() => toggleHideColumn(col)}
-                                className="p-0.5 rounded opacity-50 hover:opacity-100 text-sky-200"
-                                title={`Sembunyikan ${col}`}
-                              >
-                                <EyeOff className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={origIdx === 0}
-                                onClick={() => moveColumnOrder(col, -1)}
-                                className="opacity-60 hover:opacity-100 disabled:opacity-20 text-blue-200"
-                                title="Geser kiri"
-                              >
-                                <ChevronLeft className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={origIdx === columns.length - 1}
-                                onClick={() => moveColumnOrder(col, 1)}
-                                className="opacity-60 hover:opacity-100 disabled:opacity-20 text-blue-200"
-                                title="Geser kanan"
-                              >
-                                <ChevronRight className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setRenameTarget(col);
-                                  setRenameValue(col);
-                                  setShowColsPanel(true);
-                                }}
-                                className="opacity-60 hover:opacity-100 text-blue-200"
-                                title={`Edit nama header ${col}`}
-                              >
-                                <Pencil className="w-2.5 h-2.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteHeader(col)}
-                                className="opacity-60 hover:opacity-100 text-rose-300"
-                                title={`Hapus header ${col}`}
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
+                              <button type="button" onClick={() => toggleHideColumn(col)} className="opacity-50 hover:opacity-100 text-sky-200"><EyeOff className="w-3 h-3" /></button>
+                              <button type="button" disabled={origIdx === 0} onClick={() => moveColumnOrder(col, -1)} className="opacity-60 disabled:opacity-20"><ChevronLeft className="w-3 h-3" /></button>
+                              <button type="button" disabled={origIdx === columns.length - 1} onClick={() => moveColumnOrder(col, 1)} className="opacity-60 disabled:opacity-20"><ChevronRight className="w-3 h-3" /></button>
+                              <button type="button" onClick={() => { setRenameTarget(col); setRenameValue(col); setShowColsPanel(true); }} className="opacity-60 hover:opacity-100"><Pencil className="w-2.5 h-2.5" /></button>
+                              <button type="button" onClick={() => handleDeleteHeader(col)} className="opacity-60 hover:opacity-100 text-rose-300"><X className="w-3 h-3" /></button>
                             </>
                           )}
                         </div>
@@ -2933,83 +1815,29 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                   );
                 })}
                 {isCrudUnlocked && (
-                  <th
-                    className={`p-2.5 sm:p-3 border-b border-l border-blue-300/20 bg-[#0A244D] ${
-                      isCompactViewport ? "" : "sticky right-0 z-30"
-                    }`}
-                  >
-                    AKSI
-                  </th>
+                  <th className={`p-2.5 border-b border-l border-blue-300/20 bg-[#0A244D] ${isCompactViewport ? "" : "sticky right-0 z-30"}`}>AKSI</th>
                 )}
               </tr>
             </thead>
             <tbody className="divide-y divide-blue-200/10">
               {paginatedRows.map((row, idx) => {
                 const checked = isCrudUnlocked && selectedSet.has(String(row.id));
-                const isGraduasiRed = isRowGraduasiEligible(row);
-                const rowBg = isGraduasiRed
-                  ? checked
-                    ? "bg-[#6B1824]"
-                    : "bg-[#53111C]"
-                  : checked
-                  ? "bg-[#2C2A18]"
-                  : "bg-[#091D3D]";
-                const stickyFrozenBg = isGraduasiRed
-                  ? checked
-                    ? "bg-[#7A1C2A]"
-                    : "bg-[#631422]"
-                  : checked
-                  ? "bg-[#2C2A18]"
-                  : "bg-[#0C254F]";
+                const isGraduasiRed = isGraduasiRowEligible(row, getKpmCellValue);
+                const rowBg = isGraduasiRed ? (checked ? "bg-[#6B1824]" : "bg-[#53111C]") : checked ? "bg-[#2C2A18]" : "bg-[#091D3D]";
+                const stickyFrozenBg = isGraduasiRed ? (checked ? "bg-[#7A1C2A]" : "bg-[#631422]") : checked ? "bg-[#2C2A18]" : "bg-[#0C254F]";
                 return (
-                  <tr
-                    key={row.id}
-                    className={`transition ${
-                      isGraduasiRed
-                        ? "bg-rose-900/65 hover:bg-rose-800/75"
-                        : checked
-                        ? "bg-amber-500/15"
-                        : "hover:bg-blue-500/15"
-                    }`}
-                  >
+                  <tr key={row.id} className={`transition ${isGraduasiRed ? "bg-rose-900/65 hover:bg-rose-800/75" : checked ? "bg-amber-500/15" : "hover:bg-blue-500/15"}`}>
                     {isCrudUnlocked && (
-                      <td
-                        style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
-                        className={`kpm-sticky-cell p-2.5 sm:p-3 sticky z-20 border-r ${
-                          isGraduasiRed ? "border-rose-400/35" : "border-blue-300/10"
-                        } ${rowBg}`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => toggleSelectRow(row.id)}
-                          className="text-blue-200 hover:text-amber-300"
-                        >
-                          {checked ? (
-                            <CheckSquare className="w-4 h-4 text-amber-300" />
-                          ) : (
-                            <Square className="w-4 h-4" />
-                          )}
-                        </button>
+                      <td style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }} className={`p-2.5 sticky z-20 border-r ${isGraduasiRed ? "border-rose-400/35" : "border-blue-300/10"} ${rowBg}`}>
+                        <button type="button" onClick={() => toggleSelectRow(row.id)}>{checked ? <CheckSquare className="w-4 h-4 text-amber-300" /> : <Square className="w-4 h-4 text-blue-200" />}</button>
                       </td>
                     )}
-                    <td
-                      style={{
-                        width: NO_COL_WIDTH,
-                        minWidth: NO_COL_WIDTH,
-                        left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0,
-                      }}
-                      className={`kpm-sticky-cell p-2.5 sm:p-3 sticky z-20 border-r ${
-                        isGraduasiRed
-                          ? "border-rose-400/35 text-rose-100 font-semibold"
-                          : "border-blue-300/10 text-blue-200/70"
-                      } ${rowBg}`}
-                    >
+                    <td style={{ width: NO_COL_WIDTH, minWidth: NO_COL_WIDTH, left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0 }} className={`p-2.5 sticky z-20 border-r ${isGraduasiRed ? "border-rose-400/35 text-rose-100 font-semibold" : "border-blue-300/10 text-blue-200/70"} ${rowBg}`}>
                       {pageStartIdx + idx + 1}
                     </td>
                     {effectiveDisplayColumns.map((col) => {
-                      const autoVal = computeAutoFormulaValue(row, col, getCellValue);
-                      const rawVal =
-                        autoVal !== null && autoVal !== "" ? autoVal : getCellValue(row, col);
+                      const autoVal = computeAutoFormulaValue(row, col, getKpmCellValue);
+                      const rawVal = autoVal !== null && autoVal !== "" ? autoVal : getKpmCellValue(row, col);
                       const cfg = fieldConfigs[col] || {};
                       const displayVal =
                         rawVal === ""
@@ -3025,36 +1853,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                       return (
                         <td
                           key={col}
-                          style={{
-                            width: colW,
-                            minWidth: colW,
-                            ...(isFrozen ? { left: effectiveFrozenLeftMap[col] } : {}),
-                          }}
-                          className={`kpm-sticky-cell p-2.5 sm:p-3 whitespace-nowrap ${
-                            isFrozen
-                              ? `sticky z-20 border-r shadow-[2px_0_8px_rgba(2,6,23,0.5)] ${
-                                  isGraduasiRed ? "border-rose-300/45" : "border-amber-400/35"
-                                } ${stickyFrozenBg}`
-                              : ""
-                          } ${
-                            isGraduasiRed
-                              ? "text-rose-50 font-medium"
-                              : isEditableName
-                              ? "font-semibold text-white"
-                              : "text-blue-50/90"
-                          }`}
+                          style={{ width: colW, minWidth: colW, ...(isFrozen ? { left: effectiveFrozenLeftMap[col] } : {}) }}
+                          className={`p-2.5 whitespace-nowrap ${isFrozen ? `sticky z-20 border-r shadow-[2px_0_8px_rgba(2,6,23,0.5)] ${isGraduasiRed ? "border-rose-300/45" : "border-amber-400/35"} ${stickyFrozenBg}` : ""} ${isGraduasiRed ? "text-rose-50 font-medium" : isEditableName ? "font-semibold text-white" : "text-blue-50/90"}`}
                         >
                           {isEditableName ? (
-                            <button
-                              type="button"
-                              onClick={() => openEdit(row)}
-                              className={`text-left font-semibold underline underline-offset-4 transition ${
-                                isGraduasiRed
-                                  ? "text-white hover:text-rose-200 decoration-rose-200/70"
-                                  : "text-white hover:text-amber-300 decoration-amber-400/40"
-                              }`}
-                              title="Klik nama untuk edit / isi data KPM"
-                            >
+                            <button type="button" onClick={() => openEdit(row)} className="text-left font-semibold underline underline-offset-4 text-white hover:text-amber-300">
                               {displayVal}
                             </button>
                           ) : (
@@ -3064,28 +1867,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                       );
                     })}
                     {isCrudUnlocked && (
-                      <td
-                        className={`p-2.5 sm:p-3 border-l whitespace-nowrap ${
-                          isGraduasiRed ? "border-rose-400/35" : "border-blue-300/15"
-                        } ${rowBg} ${isCompactViewport ? "" : "sticky right-0 z-20"}`}
-                      >
+                      <td className={`p-2.5 border-l whitespace-nowrap ${isGraduasiRed ? "border-rose-400/35" : "border-blue-300/15"} ${rowBg} ${isCompactViewport ? "" : "sticky right-0 z-20"}`}>
                         <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openEdit(row)}
-                            className="p-1.5 rounded-lg bg-blue-500/30 hover:bg-blue-500/50 text-blue-100"
-                            title="Edit Data KPM"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => deleteRecord(row.id)}
-                            className="p-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/35 text-orange-300"
-                            title="Hapus"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <button type="button" onClick={() => openEdit(row)} className="p-1.5 rounded-lg bg-blue-500/30 hover:bg-blue-500/50 text-blue-100"><Pencil className="w-3.5 h-3.5" /></button>
+                          <button type="button" onClick={() => deleteRecord(row.id)} className="p-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/35 text-orange-300"><Trash2 className="w-3.5 h-3.5" /></button>
                         </div>
                       </td>
                     )}
@@ -3093,25 +1878,10 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 );
               })}
               {loadingDb && paginatedRows.length === 0 && (
-                <tr>
-                  <td
-                    colSpan={effectiveDisplayColumns.length + (isCrudUnlocked ? 3 : 1)}
-                    className="p-6 text-center text-cyan-300"
-                  >
-                    Memuat data KPM dari Firebase...
-                  </td>
-                </tr>
+                <tr><td colSpan={effectiveDisplayColumns.length + (isCrudUnlocked ? 3 : 1)} className="p-6 text-center text-cyan-300">Memuat data KPM dari Firebase...</td></tr>
               )}
               {!loadingDb && paginatedRows.length === 0 && (
-                <tr>
-                  <td
-                    colSpan={effectiveDisplayColumns.length + (isCrudUnlocked ? 3 : 1)}
-                    className="p-6 text-center text-blue-200/70"
-                  >
-                    Belum ada data KPM. Buka Mode Admin (<b>{CRUD_UNLOCK_CODE}</b>) lalu klik{" "}
-                    <b>Upload Excel</b> atau <b>Tambah KPM</b>.
-                  </td>
-                </tr>
+                <tr><td colSpan={effectiveDisplayColumns.length + (isCrudUnlocked ? 3 : 1)} className="p-6 text-center text-blue-200/70">Belum ada data KPM. Buka Mode Admin (<b>{CRUD_UNLOCK_CODE}</b>) lalu klik <b>Upload Excel</b> atau <b>Tambah KPM</b>.</td></tr>
               )}
             </tbody>
           </table>
@@ -3119,593 +1889,198 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
         <div className="px-4 py-2.5 bg-[#071936] border-t border-cyan-400/20 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-200">
           <div>
-            Menampilkan{" "}
-            <b className="text-white">
-              {filtered.length === 0
-                ? 0
-                : `${pageStartIdx + 1}–${
-                    pageSize === "ALL"
-                      ? filtered.length
-                      : Math.min(filtered.length, pageStartIdx + pageSize)
-                  }`}
-            </b>{" "}
-            dari <b className="text-cyan-300">{filtered.length}</b> data
+            Menampilkan <b className="text-white">{filtered.length === 0 ? 0 : `${pageStartIdx + 1}–${pageSize === "ALL" ? filtered.length : Math.min(filtered.length, pageStartIdx + pageSize)}`}</b> dari <b className="text-cyan-300">{filtered.length}</b> data
           </div>
           {pageSize !== "ALL" && totalPages > 1 && (
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={currentPage <= 1}
-                onClick={() => {
-                  setCurrentPage((p) => Math.max(1, p - 1));
-                  tableScrollRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                }}
-                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 inline-flex items-center gap-1"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" /> Prev
-              </button>
-              <span className="px-2 font-semibold text-white tabular-nums">
-                {currentPage} / {totalPages}
-              </span>
-              <button
-                type="button"
-                disabled={currentPage >= totalPages}
-                onClick={() => {
-                  setCurrentPage((p) => Math.min(totalPages, p + 1));
-                  tableScrollRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                }}
-                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 inline-flex items-center gap-1"
-              >
-                Next <ChevronRight className="w-3.5 h-3.5" />
-              </button>
+              <button type="button" disabled={currentPage <= 1} onClick={() => setCurrentPage((p) => Math.max(1, p - 1))} className="px-2.5 py-1 rounded-lg bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1"><ChevronLeft className="w-3.5 h-3.5" /> Prev</button>
+              <span className="px-2 font-semibold text-white tabular-nums">{currentPage} / {totalPages}</span>
+              <button type="button" disabled={currentPage >= totalPages} onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))} className="px-2.5 py-1 rounded-lg bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1">Next <ChevronRight className="w-3.5 h-3.5" /></button>
             </div>
           )}
         </div>
       </div>
 
+      {/* Modal Edit / Tambah */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="glass-blue w-full max-w-4xl max-h-[88vh] overflow-y-auto rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-base font-bold text-white">
-                {editingId ? "Edit / Lengkapi Data KPM" : "Tambah Data KPM"}
-              </h3>
+              <h3 className="text-base font-bold text-white">{editingId ? "Edit / Lengkapi Data KPM" : "Tambah Data KPM"}</h3>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    openFieldConfigFor(configTargetCol || effectiveDisplayColumns[0] || "STATUS")
-                  }
-                  className="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-semibold hover:bg-amber-500/30 inline-flex items-center gap-1.5"
-                >
+                <button type="button" onClick={() => openFieldConfigFor(configTargetCol || effectiveDisplayColumns[0] || "STATUS")} className="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-semibold inline-flex items-center gap-1.5">
                   <SlidersHorizontal className="w-3.5 h-3.5" /> Atur Field
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="text-blue-200 hover:text-white"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+                <button type="button" onClick={() => setModalOpen(false)} className="text-blue-200 hover:text-white"><X className="w-5 h-5" /></button>
               </div>
             </div>
 
             {showFieldConfig && (
-              <form
-                onSubmit={handleSaveFieldConfig}
-                className="p-3.5 rounded-2xl bg-slate-950/85 border border-amber-400/35 space-y-3 text-xs"
-              >
+              <form onSubmit={handleSaveFieldConfig} className="p-3.5 rounded-2xl bg-slate-950/85 border border-amber-400/35 space-y-3 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <div>
-                    <label className="block text-[10px] text-amber-200 mb-1">Field Target</label>
-                    <select
-                      value={configTargetCol}
-                      onChange={(e) => openFieldConfigFor(e.target.value)}
-                      className="w-full px-2.5 py-2 rounded-xl bg-slate-900 border border-white/15 text-white"
-                    >
-                      {columns.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[10px] text-amber-200 mb-1">Tipe Input</label>
-                    <select
-                      value={configType}
-                      onChange={(e) => setConfigType(e.target.value)}
-                      className="w-full px-2.5 py-2 rounded-xl bg-slate-900 border border-white/15 text-white"
-                    >
-                      <option value="text">Teks (Input)</option>
-                      <option value="date">Tanggal (Date Picker)</option>
-                      <option value="currency">Rupiah (Rp)</option>
-                      <option value="number">Angka (Number)</option>
-                      <option value="select">Dropdown (Pilihan)</option>
-                      <option value="checkbox">Ceklist (Multi Pilihan + Jumlah)</option>
-                      <option value="tel">Telepon / HP</option>
-                      <option value="textarea">Paragraf / Catatan</option>
-                    </select>
-                  </div>
-                  <div className="flex items-end pb-1">
-                    <label className="inline-flex items-center gap-2 text-blue-100">
-                      <input
-                        type="checkbox"
-                        disabled={configType !== "select" && configType !== "checkbox"}
-                        checked={
-                          (configType === "select" || configType === "checkbox") && configStrictSelect
-                        }
-                        onChange={(e) => setConfigStrictSelect(e.target.checked)}
-                      />
-                      Kunci pilihan (tanpa ketik manual)
-                    </label>
-                  </div>
+                  <select value={configTargetCol} onChange={(e) => openFieldConfigFor(e.target.value)} className="px-2.5 py-2 rounded-xl bg-slate-900 border border-white/15 text-white">
+                    {columns.map((c) => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                  <select value={configType} onChange={(e) => setConfigType(e.target.value)} className="px-2.5 py-2 rounded-xl bg-slate-900 border border-white/15 text-white">
+                    <option value="text">Teks</option>
+                    <option value="date">Tanggal</option>
+                    <option value="currency">Rupiah (Rp)</option>
+                    <option value="number">Angka</option>
+                    <option value="select">Dropdown</option>
+                    <option value="checkbox">Ceklist (+ Jumlah)</option>
+                    <option value="tel">Telepon / HP</option>
+                    <option value="textarea">Catatan</option>
+                  </select>
+                  <label className="inline-flex items-center gap-2 text-blue-100">
+                    <input type="checkbox" disabled={configType !== "select" && configType !== "checkbox"} checked={(configType === "select" || configType === "checkbox") && configStrictSelect} onChange={(e) => setConfigStrictSelect(e.target.checked)} />
+                    Kunci pilihan
+                  </label>
                 </div>
                 {(configType === "select" || configType === "checkbox") && (
-                  <div>
-                    <label className="block text-[10px] text-amber-200 mb-1">
-                      Opsi {configType === "checkbox" ? "Ceklist" : "Dropdown"} (pisahkan dengan
-                      koma)
-                    </label>
-                    <input
-                      value={configOptionsText}
-                      onChange={(e) => setConfigOptionsText(e.target.value)}
-                      placeholder={
-                        configType === "checkbox"
-                          ? "Contoh: BALITA, IBU HAMIL, ANAK SD, LANSIA, DISABILITAS"
-                          : "Contoh: AKTIF, NONAKTIF, MENINGGAL, PINDAH"
-                      }
-                      className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/15 text-white"
-                    />
-                  </div>
+                  <input value={configOptionsText} onChange={(e) => setConfigOptionsText(e.target.value)} placeholder="Opsi (pisahkan koma)" className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/15 text-white" />
                 )}
                 <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowFieldConfig(false)}
-                    className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200"
-                  >
-                    Tutup
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-3.5 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold"
-                  >
-                    Simpan Aturan Field
-                  </button>
+                  <button type="button" onClick={() => setShowFieldConfig(false)} className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200">Tutup</button>
+                  <button type="submit" className="px-3.5 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold">Simpan Aturan</button>
                 </div>
               </form>
             )}
 
-            <form
-              onSubmit={saveRecord}
-              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
-            >
+            <form onSubmit={saveRecord} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {effectiveDisplayColumns.map((col) => {
                 const cfg = fieldConfigs[col] || {};
                 const hasPreset = Array.isArray(DROPDOWN_PRESETS[col]);
-                const fieldType =
-                  cfg.type || (col === "KOMPONEN" ? "checkbox" : hasPreset ? "select" : "text");
-                const baseOpts = Array.isArray(cfg.options)
-                  ? cfg.options
-                  : col === "KOMPONEN"
-                  ? ["LANSIA", "DISABILITAS", "BALITA", "IBU HAMIL", "ANAK SD", "ANAK SMP", "ANAK SMA"]
-                  : DROPDOWN_PRESETS[col] || [];
-                const dynamicOpts =
-                  col === "KABUPATEN"
-                    ? kabOptions.filter((x) => x !== "SEMUA")
-                    : col === "KECAMATAN"
-                    ? kecOptions.filter((x) => x !== "SEMUA")
-                    : col === "DESA/KELURAHAN"
-                    ? desaOptions.filter((x) => x !== "SEMUA")
-                    : [];
-                const options = Array.from(new Set([...baseOpts, ...dynamicOpts]));
+                const fieldType = cfg.type || (col === "KOMPONEN" ? "checkbox" : hasPreset ? "select" : "text");
+                const baseOpts = Array.isArray(cfg.options) ? cfg.options : col === "KOMPONEN" ? ["LANSIA", "DISABILITAS", "BALITA", "IBU HAMIL", "ANAK SD", "ANAK SMP", "ANAK SMA"] : DROPDOWN_PRESETS[col] || [];
+                const options = Array.from(new Set(baseOpts));
                 const currentVal = formData[col] ?? "";
-                const isStrict =
-                  (fieldType === "select" || fieldType === "checkbox") && Boolean(cfg.strictSelect);
-                const allowManualToggle =
-                  (fieldType === "select" || fieldType === "checkbox") &&
-                  (!isStrict || isCrudUnlocked);
-                const isCustomMode = allowManualToggle && Boolean(customSelectFields[col]);
-                const isOutside = currentVal !== "" && !options.includes(String(currentVal));
+                const isCustomMode = Boolean(customSelectFields[col]);
                 const checkedChecklist = parseChecklistValues(currentVal);
 
                 return (
                   <div key={col} className="space-y-1">
                     <div className="flex items-center justify-between gap-1">
-                      <label className="block text-[10px] font-semibold text-orange-200">
-                        {col}
-                      </label>
-                      <div className="flex items-center gap-2">
-                        {allowManualToggle && (
-                          <button
-                            type="button"
-                            onClick={() => setCustomSelectFields((p) => ({ ...p, [col]: !p[col] }))}
-                            className="text-[10px] text-sky-300 hover:underline"
-                          >
-                            {isCustomMode
-                              ? fieldType === "checkbox"
-                                ? "Ceklist"
-                                : "Dropdown"
-                              : "Ketik Manual"}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => openFieldConfigFor(col)}
-                          className="text-[10px] text-amber-300 hover:underline"
-                        >
-                          Atur
+                      <label className="text-[10px] font-semibold text-orange-200">{col}</label>
+                      {(fieldType === "select" || fieldType === "checkbox") && (
+                        <button type="button" onClick={() => setCustomSelectFields((p) => ({ ...p, [col]: !p[col] }))} className="text-[10px] text-sky-300 hover:underline">
+                          {isCustomMode ? "Pilihan" : "Manual"}
                         </button>
-                      </div>
+                      )}
                     </div>
 
                     {fieldType === "checkbox" && !isCustomMode ? (
-                      <div className="p-2.5 rounded-xl bg-slate-950/85 border border-blue-300/25 flex flex-wrap gap-2 max-h-36 overflow-y-auto">
-                        {options.length > 0 ? (
-                          options.map((opt) => {
-                            const count = getChecklistItemCount(checkedChecklist, opt);
-                            const active = count > 0;
-                            return (
-                              <div
-                                key={opt}
-                                className={`px-2 py-1 rounded-lg text-[11px] border inline-flex items-center gap-1 transition ${
-                                  active
-                                    ? "bg-emerald-500/25 border-emerald-400/60 text-emerald-100 font-semibold"
-                                    : "bg-slate-900 border-white/10 text-blue-200 hover:border-amber-400/50"
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const nextCount = active ? 0 : 1;
-                                    const next = setChecklistItemCount(
-                                      checkedChecklist,
-                                      opt,
-                                      nextCount
-                                    );
-                                    setFormData({ ...formData, [col]: next.join(", ") });
-                                  }}
-                                  className="inline-flex items-center gap-1"
-                                  title={`Toggle ${opt}`}
-                                >
-                                  {active ? (
-                                    <CheckSquare className="w-3.5 h-3.5 text-emerald-300" />
-                                  ) : (
-                                    <Square className="w-3.5 h-3.5 text-slate-400" />
-                                  )}
-                                  <span>{count > 1 ? `${count} ${opt}` : opt}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const next = setChecklistItemCount(
-                                      checkedChecklist,
-                                      opt,
-                                      count + 1
-                                    );
-                                    setFormData({ ...formData, [col]: next.join(", ") });
-                                  }}
-                                  className="ml-0.5 px-1 rounded bg-emerald-400/25 hover:bg-emerald-400/45 text-emerald-100 font-bold"
-                                  title={`Tambah 1 ${opt}`}
-                                >
-                                  +
-                                </button>
-                                {active && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const next = setChecklistItemCount(
-                                        checkedChecklist,
-                                        opt,
-                                        count - 1
-                                      );
-                                      setFormData({ ...formData, [col]: next.join(", ") });
-                                    }}
-                                    className="px-1 rounded bg-rose-500/25 hover:bg-rose-500/45 text-rose-100 font-bold"
-                                    title={`Kurangi 1 ${opt}`}
-                                  >
-                                    -
-                                  </button>
-                                )}
-                              </div>
-                            );
-                          })
-                        ) : (
-                          <span className="text-[11px] text-blue-200/70">
-                            Belum ada opsi ceklist. Klik <b>Atur</b> untuk menambah opsi.
-                          </span>
-                        )}
+                      <div className="p-2.5 rounded-xl bg-slate-950/85 border border-blue-300/25 flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+                        {options.map((opt) => {
+                          const count = getChecklistItemCount(checkedChecklist, opt);
+                          const active = count > 0;
+                          return (
+                            <div key={opt} className={`px-2 py-1 rounded-lg text-[11px] border inline-flex items-center gap-1 ${active ? "bg-emerald-500/25 border-emerald-400/60 text-emerald-100 font-semibold" : "bg-slate-900 border-white/10 text-blue-200"}`}>
+                              <button type="button" onClick={() => setFormData({ ...formData, [col]: setChecklistItemCount(checkedChecklist, opt, active ? 0 : 1).join(", ") })} className="inline-flex items-center gap-1">
+                                {active ? <CheckSquare className="w-3.5 h-3.5 text-emerald-300" /> : <Square className="w-3.5 h-3.5 text-slate-400" />}
+                                <span>{count > 1 ? `${count} ${opt}` : opt}</span>
+                              </button>
+                              <button type="button" onClick={() => setFormData({ ...formData, [col]: setChecklistItemCount(checkedChecklist, opt, count + 1).join(", ") })} className="px-1 rounded bg-emerald-400/25 font-bold">+</button>
+                              {active && (
+                                <button type="button" onClick={() => setFormData({ ...formData, [col]: setChecklistItemCount(checkedChecklist, opt, count - 1).join(", ") })} className="px-1 rounded bg-rose-500/25 font-bold">-</button>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     ) : fieldType === "select" && !isCustomMode ? (
-                      <select
-                        value={currentVal}
-                        onChange={(e) => setFormData({ ...formData, [col]: e.target.value })}
-                        className="w-full px-3 py-2 rounded-xl bg-slate-950/85 border border-blue-300/25 text-xs text-white focus:outline-none focus:border-orange-400"
-                      >
+                      <select value={currentVal} onChange={(e) => setFormData({ ...formData, [col]: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-950/85 border border-blue-300/25 text-xs text-white">
                         <option value="">-- Pilih {col} --</option>
-                        {isOutside && <option value={currentVal}>{currentVal}</option>}
-                        {options.map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
+                        {options.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
                       </select>
                     ) : fieldType === "textarea" ? (
-                      <textarea
-                        rows={2}
-                        value={currentVal}
-                        onChange={(e) => setFormData({ ...formData, [col]: e.target.value })}
-                        className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white focus:outline-none focus:border-orange-400"
-                      />
-                    ) : fieldType === "currency" ? (
-                      <div className="relative">
-                        <span className="text-[10px] text-amber-300 font-semibold absolute left-3 top-2.5">
-                          Rp
-                        </span>
-                        <input
-                          type="number"
-                          value={String(currentVal).replace(/[^\d.-]+/g, "")}
-                          onChange={(e) => setFormData({ ...formData, [col]: e.target.value })}
-                          className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white focus:outline-none focus:border-orange-400"
-                        />
-                      </div>
+                      <textarea rows={2} value={currentVal} onChange={(e) => setFormData({ ...formData, [col]: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white" />
                     ) : (
-                      <input
-                        type={
-                          fieldType === "date" || fieldType === "number" || fieldType === "tel"
-                            ? fieldType
-                            : "text"
-                        }
-                        value={currentVal}
-                        placeholder={currentVal === "" ? "Kosong — klik untuk isi" : undefined}
-                        onChange={(e) => setFormData({ ...formData, [col]: e.target.value })}
-                        className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white focus:outline-none focus:border-orange-400"
-                      />
+                      <input type={fieldType === "date" || fieldType === "number" || fieldType === "tel" ? fieldType : "text"} value={currentVal} onChange={(e) => setFormData({ ...formData, [col]: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white" />
                     )}
                   </div>
                 );
               })}
               <div className="sm:col-span-2 lg:col-span-3 flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 text-xs text-slate-200"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="btn-orange-gloss px-5 py-2 rounded-xl text-xs font-semibold text-white"
-                >
-                  Simpan Data
-                </button>
+                <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 rounded-xl bg-slate-800 text-xs text-slate-200">Batal</button>
+                <button type="submit" className="btn-orange-gloss px-5 py-2 rounded-xl text-xs font-semibold text-white">Simpan Data</button>
               </div>
             </form>
           </div>
         </div>
       )}
 
+      {/* Modal Edit Massal */}
       {bulkModalOpen && isCrudUnlocked && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="glass-blue w-full max-w-lg rounded-2xl p-5 space-y-4">
             <div className="flex justify-between items-center">
               <h3 className="text-base font-bold text-white">Edit Massal Kolom KPM</h3>
-              <button
-                type="button"
-                onClick={() => setBulkModalOpen(false)}
-                className="text-blue-200 hover:text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <button type="button" onClick={() => setBulkModalOpen(false)} className="text-blue-200 hover:text-white"><X className="w-5 h-5" /></button>
             </div>
             <form onSubmit={applyBulkEdit} className="space-y-3 text-xs">
-              <div>
-                <label className="block text-[10px] text-orange-200 mb-1">Cakupan Data</label>
-                <select
-                  value={bulkScope}
-                  onChange={(e) => setBulkScope(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
-                >
-                  <option value="SELECTED">Baris Terceklis ({selectedIds.length})</option>
-                  <option value="FILTERED">Hasil Filter Saat Ini ({filtered.length})</option>
-                  <option value="ALL">Seluruh Database KPM ({normalizedKpmList.length})</option>
+              <select value={bulkScope} onChange={(e) => setBulkScope(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white">
+                <option value="SELECTED">Terceklis ({selectedIds.length})</option>
+                <option value="FILTERED">Hasil Filter ({filtered.length})</option>
+                <option value="ALL">Semua ({normalizedKpmList.length})</option>
+              </select>
+              <div className="grid grid-cols-2 gap-2">
+                <select value={bulkField} onChange={(e) => setBulkField(e.target.value)} className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white">
+                  {columns.map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+                <select value={bulkMode} onChange={(e) => setBulkMode(e.target.value)} className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white">
+                  <option value="SET">Timpa / Isi</option>
+                  <option value="PREFIX">Awalan</option>
+                  <option value="SUFFIX">Akhiran</option>
+                  <option value="REPLACE">Cari & Ganti</option>
+                  <option value="CLEAR">Kosongkan</option>
                 </select>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[10px] text-orange-200 mb-1">Kolom</label>
-                  <select
-                    value={bulkField}
-                    onChange={(e) => setBulkField(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
-                  >
-                    {columns.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] text-orange-200 mb-1">Mode</label>
-                  <select
-                    value={bulkMode}
-                    onChange={(e) => setBulkMode(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
-                  >
-                    <option value="SET">Timpa / Isi Nilai</option>
-                    <option value="PREFIX">Tambah di Depan</option>
-                    <option value="SUFFIX">Tambah di Belakang</option>
-                    <option value="REPLACE">Cari & Ganti</option>
-                    <option value="CLEAR">Kosongkan</option>
-                  </select>
-                </div>
-              </div>
-              {bulkMode === "REPLACE" && (
-                <div>
-                  <label className="block text-[10px] text-orange-200 mb-1">Teks yang Dicari</label>
-                  <input
-                    value={bulkReplaceFrom}
-                    onChange={(e) => setBulkReplaceFrom(e.target.value)}
-                    placeholder="Contoh: KAB. TAPIN"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
-                  />
-                </div>
-              )}
-              {bulkMode !== "CLEAR" && (
-                <div>
-                  <label className="block text-[10px] text-orange-200 mb-1">Nilai Baru</label>
-                  <input
-                    value={bulkValue}
-                    onChange={(e) => setBulkValue(e.target.value)}
-                    placeholder="Contoh: RANGDA MALINGKUNG / TAPIN UTARA / AKTIF"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
-                  />
-                </div>
-              )}
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setBulkModalOpen(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-200"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="btn-orange-gloss px-4 py-2 rounded-xl font-semibold text-white"
-                >
-                  Terapkan Edit Massal
-                </button>
+              {bulkMode === "REPLACE" && <input value={bulkReplaceFrom} onChange={(e) => setBulkReplaceFrom(e.target.value)} placeholder="Teks dicari..." className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white" />}
+              {bulkMode !== "CLEAR" && <input value={bulkValue} onChange={(e) => setBulkValue(e.target.value)} placeholder="Nilai baru..." className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white" />}
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setBulkModalOpen(false)} className="px-4 py-2 rounded-xl bg-slate-800 text-slate-200">Batal</button>
+                <button type="submit" className="btn-orange-gloss px-4 py-2 rounded-xl font-semibold text-white">Terapkan</button>
               </div>
             </form>
           </div>
         </div>
       )}
 
+      {/* Modal Format Massal */}
       {formatModalOpen && isCrudUnlocked && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="glass-blue w-full max-w-xl rounded-2xl p-5 space-y-4">
             <div className="flex justify-between items-center">
               <h3 className="text-base font-bold text-white">Format Keseluruhan Data KPM</h3>
-              <button
-                type="button"
-                onClick={() => setFormatModalOpen(false)}
-                className="text-blue-200 hover:text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <button type="button" onClick={() => setFormatModalOpen(false)} className="text-blue-200 hover:text-white"><X className="w-5 h-5" /></button>
             </div>
             <form onSubmit={applyMassFormat} className="space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-[10px] text-orange-200 mb-1">Cakupan</label>
-                  <select
-                    value={formatScope}
-                    onChange={(e) => setFormatScope(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
-                  >
-                    <option value="ALL">Seluruh Data ({normalizedKpmList.length})</option>
-                    <option value="FILTERED">Hasil Filter ({filtered.length})</option>
-                    <option value="SELECTED">Baris Terceklis ({selectedIds.length})</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] text-orange-200 mb-1">Format Huruf</label>
-                  <select
-                    value={textCaseMode}
-                    onChange={(e) => setTextCaseMode(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
-                  >
-                    <option value="UPPER">HURUF BESAR (UPPERCASE)</option>
-                    <option value="TITLE">Awal Kata Kapital (Title Case)</option>
-                    <option value="LOWER">huruf kecil (lowercase)</option>
-                    <option value="KEEP">Biarkan</option>
-                  </select>
-                </div>
+                <select value={formatScope} onChange={(e) => setFormatScope(e.target.value)} className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white">
+                  <option value="ALL">Semua ({normalizedKpmList.length})</option>
+                  <option value="FILTERED">Hasil Filter ({filtered.length})</option>
+                  <option value="SELECTED">Terceklis ({selectedIds.length})</option>
+                </select>
+                <select value={textCaseMode} onChange={(e) => setTextCaseMode(e.target.value)} className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white">
+                  <option value="UPPER">HURUF BESAR</option>
+                  <option value="TITLE">Title Case</option>
+                  <option value="LOWER">huruf kecil</option>
+                  <option value="KEEP">Biarkan</option>
+                </select>
               </div>
-
-              <div className="flex flex-wrap gap-4 pt-1">
-                <label className="inline-flex items-center gap-2 text-blue-100">
-                  <input
-                    type="checkbox"
-                    checked={trimSpaces}
-                    onChange={(e) => setTrimSpaces(e.target.checked)}
-                  />
-                  Rapikan spasi ganda & ujung
-                </label>
-                <label className="inline-flex items-center gap-2 text-blue-100">
-                  <input
-                    type="checkbox"
-                    checked={cleanDigitsId}
-                    onChange={(e) => setCleanDigitsId(e.target.checked)}
-                  />
-                  NIK, No. KK & No. Rek khusus angka
-                </label>
+              <div className="flex flex-wrap gap-4">
+                <label className="inline-flex items-center gap-2 text-blue-100"><input type="checkbox" checked={trimSpaces} onChange={(e) => setTrimSpaces(e.target.checked)} /> Rapikan spasi</label>
+                <label className="inline-flex items-center gap-2 text-blue-100"><input type="checkbox" checked={cleanDigitsId} onChange={(e) => setCleanDigitsId(e.target.checked)} /> NIK/KK/Rek angka saja</label>
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                <div>
-                  <label className="block text-[10px] text-orange-200 mb-1">
-                    Samakan Kabupaten (opsional)
-                  </label>
-                  <input
-                    value={presetKab}
-                    onChange={(e) => setPresetKab(e.target.value)}
-                    placeholder="mis. KAB. TAPIN"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-orange-200 mb-1">
-                    Samakan Kecamatan (opsional)
-                  </label>
-                  <input
-                    value={presetKec}
-                    onChange={(e) => setPresetKec(e.target.value)}
-                    placeholder="mis. TAPIN UTARA"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-orange-200 mb-1">
-                    Samakan Desa/Kelurahan (opsional)
-                  </label>
-                  <input
-                    value={presetDesa}
-                    onChange={(e) => setPresetDesa(e.target.value)}
-                    placeholder="mis. RANGDA MALINGKUNG"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-orange-200 mb-1">
-                    Samakan Status (opsional)
-                  </label>
-                  <input
-                    value={presetStatus}
-                    onChange={(e) => setPresetStatus(e.target.value)}
-                    placeholder="mis. Aktif"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
-                  />
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input value={presetKab} onChange={(e) => setPresetKab(e.target.value)} placeholder="Samakan Kabupaten" className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white" />
+                <input value={presetKec} onChange={(e) => setPresetKec(e.target.value)} placeholder="Samakan Kecamatan" className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white" />
+                <input value={presetDesa} onChange={(e) => setPresetDesa(e.target.value)} placeholder="Samakan Desa/Kelurahan" className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white" />
+                <input value={presetStatus} onChange={(e) => setPresetStatus(e.target.value)} placeholder="Samakan Status" className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white" />
               </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setFormatModalOpen(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-200"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 font-bold"
-                >
-                  Jalankan Format Data
-                </button>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setFormatModalOpen(false)} className="px-4 py-2 rounded-xl bg-slate-800 text-slate-200">Batal</button>
+                <button type="submit" className="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 font-bold">Jalankan Format</button>
               </div>
             </form>
           </div>
