@@ -2207,24 +2207,57 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
             <tbody className="divide-y divide-blue-200/10">
               {paginatedRows.map((row, idx) => {
                 const checked = isCrudUnlocked && selectedSet.has(String(row.id));
-                const rowBg = checked ? "bg-[#2C2A18]" : "bg-[#091D3D]";
-                const stickyFrozenBg = checked ? "bg-[#2C2A18]" : "bg-[#0C254F]";
+                const isRowGraduasiMerah = isGraduasiRowEligible(row, getKpmCellValue);
+
+                const rowBg = isRowGraduasiMerah
+                  ? checked
+                    ? "bg-red-800"
+                    : "bg-red-600"
+                  : checked
+                  ? "bg-[#2C2A18]"
+                  : "bg-[#091D3D]";
+
+                const stickyFrozenBg = isRowGraduasiMerah
+                  ? checked
+                    ? "bg-red-800"
+                    : "bg-red-600"
+                  : checked
+                  ? "bg-[#2C2A18]"
+                  : "bg-[#0C254F]";
 
                 return (
                   <tr
                     key={row.id}
-                    className={`transition ${checked ? "bg-amber-500/15" : "hover:bg-blue-500/15"}`}
+                    className={`transition ${
+                      isRowGraduasiMerah
+                        ? "bg-red-600 text-white hover:bg-red-700"
+                        : checked
+                        ? "bg-amber-500/15"
+                        : "hover:bg-blue-500/15"
+                    }`}
                   >
                     {isCrudUnlocked && (
                       <td
                         style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
-                        className={`p-2.5 sticky z-20 border-r border-blue-300/10 ${rowBg}`}
+                        className={`p-2.5 sticky z-20 border-r ${
+                          isRowGraduasiMerah
+                            ? "border-red-300/50 text-white"
+                            : "border-blue-300/10"
+                        } ${rowBg}`}
                       >
                         <button type="button" onClick={() => toggleSelectRow(row.id)}>
                           {checked ? (
-                            <CheckSquare className="w-4 h-4 text-amber-300" />
+                            <CheckSquare
+                              className={`w-4 h-4 ${
+                                isRowGraduasiMerah ? "text-white" : "text-amber-300"
+                              }`}
+                            />
                           ) : (
-                            <Square className="w-4 h-4 text-blue-200" />
+                            <Square
+                              className={`w-4 h-4 ${
+                                isRowGraduasiMerah ? "text-red-100" : "text-blue-200"
+                              }`}
+                            />
                           )}
                         </button>
                       </td>
@@ -2235,7 +2268,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                         minWidth: NO_COL_WIDTH,
                         left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0,
                       }}
-                      className={`p-2.5 sticky z-20 border-r border-blue-300/10 text-blue-200/70 ${rowBg}`}
+                      className={`p-2.5 sticky z-20 border-r ${
+                        isRowGraduasiMerah
+                          ? "border-red-300/50 text-white font-semibold"
+                          : "border-blue-300/10 text-blue-200/70"
+                      } ${rowBg}`}
                     >
                       {pageStartIdx + idx + 1}
                     </td>
@@ -2257,12 +2294,17 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
                       const isGraduasiCol = col === "KET GRADUASI" || col === "KET. GRADUASI";
                       const isGraduasiRedCell =
-                        isGraduasiCol && isGraduasiTextEligible(displayVal);
+                        isRowGraduasiMerah ||
+                        (isGraduasiCol && isGraduasiTextEligible(displayVal));
                       const isFrozen = frozenSet.has(col);
                       const colW = getResponsiveColWidth(col);
                       const isEditableName = col === "NAMA" || col === "NAMA KEPALA KELUARGA";
 
-                      const cellColorClass = isGraduasiRedCell
+                      const cellColorClass = isRowGraduasiMerah
+                        ? isGraduasiCol
+                          ? "text-white font-extrabold"
+                          : "text-white font-medium"
+                        : isGraduasiRedCell
                         ? "bg-red-600 text-white font-extrabold border-red-300/70"
                         : isEditableName
                         ? "font-semibold text-white"
@@ -2279,10 +2321,14 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                           className={`p-2.5 whitespace-nowrap ${
                             isFrozen
                               ? `sticky z-20 border-r shadow-[2px_0_8px_rgba(2,6,23,0.5)] ${
-                                  isGraduasiRedCell
+                                  isRowGraduasiMerah
+                                    ? `border-red-300/60 ${stickyFrozenBg}`
+                                    : isGraduasiRedCell
                                     ? "border-red-300/70 bg-red-600"
                                     : `border-amber-400/35 ${stickyFrozenBg}`
                                 }`
+                              : isRowGraduasiMerah
+                              ? `border-r border-red-300/35 ${rowBg}`
                               : ""
                           } ${cellColorClass}`}
                         >
@@ -2290,7 +2336,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                             <button
                               type="button"
                               onClick={() => openEdit(row)}
-                              className="text-left font-semibold underline underline-offset-4 hover:text-amber-300 text-white"
+                              className={`text-left font-semibold underline underline-offset-4 ${
+                                isRowGraduasiMerah
+                                  ? "text-white hover:text-amber-100"
+                                  : "hover:text-amber-300 text-white"
+                              }`}
                             >
                               {displayVal}
                             </button>
@@ -2300,6 +2350,41 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                         </td>
                       );
                     })}
+                    {isCrudUnlocked && (
+                      <td
+                        className={`p-2.5 border-l whitespace-nowrap ${
+                          isRowGraduasiMerah ? "border-red-300/50" : "border-blue-300/15"
+                        } ${rowBg} ${isCompactViewport ? "" : "sticky right-0 z-20"}`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(row)}
+                            className={`p-1.5 rounded-lg ${
+                              isRowGraduasiMerah
+                                ? "bg-white/20 hover:bg-white/30 text-white"
+                                : "bg-blue-500/30 hover:bg-blue-500/50 text-blue-100"
+                            }`}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteRecord(row.id)}
+                            className={`p-1.5 rounded-lg ${
+                              isRowGraduasiMerah
+                                ? "bg-black/25 hover:bg-black/40 text-white"
+                                : "bg-orange-500/20 hover:bg-orange-500/35 text-orange-300"
+                            }`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
                     {isCrudUnlocked && (
                       <td
                         className={`p-2.5 border-l border-blue-300/15 whitespace-nowrap ${rowBg} ${
