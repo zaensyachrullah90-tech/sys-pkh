@@ -609,28 +609,30 @@ export function calculateKetGraduasi(row, getCellValue = getKpmCellValue, masaTa
     return "BISA DI GRADUASI (EKONOMI MAMPU)";
   }
 
-  // 2. Jika tahun kepesertaan ada:
-  //    - > 5 tahun + ADA lansia/disabilitas => TIDAK BISA DI GRADUASI
-  //    - > 5 tahun + TIDAK ada lansia/disabilitas => BISA DI GRADUASI
+  // 2. Prioritas komponen LANSIA / DISABIL / DISABILITAS:
+  //    Jika ada komponen lansia/disabilitas, maka TIDAK BISA DI GRADUASI (meskipun > 5 tahun)
+  if (restricted) {
+    if (parsedMasa !== null && parsedMasa > 5) {
+      return "TIDAK BISA DI GRADUASI (> 5 TAHUN, ADA KOMPONEN LANSIA/DISABILITAS)";
+    }
+    if (parsedMasa !== null) {
+      return "TIDAK BISA DI GRADUASI (ADA KOMPONEN LANSIA/DISABILITAS, <= 5 TAHUN)";
+    }
+    return "TIDAK BISA DI GRADUASI (ADA KOMPONEN LANSIA/DISABILITAS)";
+  }
+
+  // 3. Jika tidak ada komponen lansia/disabilitas dan masa kepesertaan ada:
+  //    - > 5 tahun => BISA DI GRADUASI
   //    - <= 5 tahun => BELUM BISA DI GRADUASI
   if (parsedMasa !== null) {
     if (parsedMasa > 5) {
-      if (restricted) {
-        return "TIDAK BISA DI GRADUASI (> 5 TAHUN, ADA KOMPONEN LANSIA/DISABILITAS)";
-      }
       return "BISA DI GRADUASI (> 5 TAHUN)";
-    }
-    if (restricted) {
-      return "BELUM BISA DI GRADUASI (<= 5 TAHUN, ADA KOMPONEN LANSIA/DISABILITAS)";
     }
     return "BELUM BISA DI GRADUASI (<= 5 TAHUN)";
   }
 
-  // 3. Jika tahun kepesertaan belum ada -> cek header GRADUASI (kosong abaikan; PPSE/MANDIRI/ALAMI + tanpa lansia/disabil)
+  // 4. Jika tahun kepesertaan belum ada -> cek header GRADUASI (kosong abaikan; PPSE/MANDIRI/ALAMI)
   if (!graduasiHeader) {
-    if (restricted) {
-      return "BELUM BISA DI GRADUASI (MASA KEPESERTAAN KOSONG, ADA KOMPONEN LANSIA/DISABILITAS)";
-    }
     return "BELUM BISA DI GRADUASI (MASA KEPESERTAAN & GRADUASI KOSONG)";
   }
 
@@ -639,12 +641,8 @@ export function calculateKetGraduasi(row, getCellValue = getKpmCellValue, masaTa
     graduasiHeader.includes("MANDIRI") ||
     graduasiHeader.includes("ALAMI");
 
-  if (hasGraduasiKeyword && !restricted) {
+  if (hasGraduasiKeyword) {
     return `BISA DI GRADUASI (GRADUASI ${graduasiHeader})`;
-  }
-
-  if (hasGraduasiKeyword && restricted) {
-    return "TIDAK BISA DI GRADUASI (GRADUASI TERISI, ADA KOMPONEN LANSIA/DISABILITAS)";
   }
 
   return "BELUM BISA DI GRADUASI (BELUM MEMENUHI SYARAT)";
@@ -728,3 +726,4 @@ export function processExcelUploadWithRules(
     rejectedSamples: [],
   };
 }
+```[cite: 5]
