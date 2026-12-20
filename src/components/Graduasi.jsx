@@ -1048,4 +1048,3 @@ export default function Graduasi({
     </div>
   );
 }
-```[cite: 2, 3, 4]
