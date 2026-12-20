@@ -12,6 +12,10 @@ import {
   sanitizeFirebaseObject,
 } from "../services/excelService";
 import {
+  computeAutoFormulaValue,
+  applyAutoFormulasToRow,
+} from "../utils/kpmAutoFormula";
+import {
   Upload,
   Search,
   Plus,
@@ -56,6 +60,8 @@ const PREFERRED_ORDER = [
   "NIK PENGURUS PKH",
   "NAMA PENGURUS",
   "ISTRI",
+  "TANGGAL LAHIR",
+  "UMUR",
   "TTL",
   "ALAMAT",
   "RT RW",
@@ -63,6 +69,7 @@ const PREFERRED_ORDER = [
   "RW",
   "DESIL",
   "KOHOR",
+  "MASA KEPESERTAAN",
   "NO REK",
   "BANK",
   "KOMPONEN",
@@ -131,6 +138,8 @@ const HEADER_ALIASES = {
     "pengurus",
     "nama pendamping",
   ],
+  "TANGGAL LAHIR": ["tanggal lahir", "tgl lahir", "tgl. lahir"],
+  UMUR: ["umur", "usia"],
   TTL: ["ttl", "tempat tanggal lahir", "tempat/tanggal lahir", "tgl lahir"],
   ALAMAT: ["alamat", "alamat lengkap", "alamat rumah", "dusun"],
   "RT RW": ["rt rw", "rt/rw", "rt_rw", "rtrw"],
@@ -138,6 +147,7 @@ const HEADER_ALIASES = {
   RW: ["rw"],
   DESIL: ["desil"],
   KOHOR: ["kohor", "kohort", "no kohor"],
+  "MASA KEPESERTAAN": ["masa kepesertaan", "lama kepesertaan", "lama pkh"],
   "NO REK": ["no rek", "no. rek", "nomor rekening", "no rekening", "rekening"],
   BANK: ["bank", "nama bank"],
   KOMPONEN: ["komponen", "komponen pkh", "jenis komponen"],
@@ -172,7 +182,7 @@ const HEADER_ALIASES = {
     "kontak",
   ],
   ISTRI: ["istri", "pasangan", "nama istri", "suami/istri"],
-  "KET GRADUASI": ["ket graduasi", "keterangan graduasi", "catatan graduasi"],
+  "KET GRADUASI": ["ket graduasi", "ket. graduasi", "keterangan graduasi", "catatan graduasi"],
   "STATUS PERLINSOS": ["status perlinsos", "perlinsos", "status bansos"],
   STATUS: ["status", "status kpm", "status bantuan", "keterangan"],
   UPDATE_WITA: ["update_wita", "update wita", "updated_at", "tanggal update"],
@@ -668,7 +678,6 @@ function getColumnWidth(col) {
 export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, onNotify }) {
   const [isCrudUnlocked, setIsCrudUnlocked] = useState(false);
 
-  // Modal masuk Mode Admin (hanya untuk aksi berat/destruktif)
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [adminPinInput, setAdminPinInput] = useState("");
   const [adminShowPin, setAdminShowPin] = useState(false);
@@ -709,7 +718,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     return Number.isFinite(saved) && saved >= 1 ? saved : 1;
   });
 
-  // Jaga posisi halaman/tab tetap di KPM saat refresh
   useEffect(() => {
     safeSetStorage("ebukbes_kpm_active_tab", "kpm");
     if (typeof window !== "undefined" && window.location.hash !== "#kpm") {
@@ -1455,7 +1463,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     setModalOpen(true);
   };
 
-  // Klik nama langsung buka form edit / input field kosong tanpa login Admin
   const openEdit = (row) => {
     if (!row) return;
     setEditingId(row.id);
@@ -1476,8 +1483,9 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       id: editingId || "",
       updatedAt: witaNow,
     });
-    const dedupKey = sanitizeFirebaseKey(buildDedupKey(candidate, Date.now()));
-    const record = { ...candidate, id: dedupKey };
+    const candidateWithFormula = applyAutoFormulasToRow(candidate, columns, getCellValue);
+    const dedupKey = sanitizeFirebaseKey(buildDedupKey(candidateWithFormula, Date.now()));
+    const record = { ...candidateWithFormula, id: dedupKey };
 
     const deleteIds = editingId && editingId !== dedupKey ? [editingId] : [];
     const withoutOld = normalizedKpmList.filter((k) => k.id !== editingId && k.id !== dedupKey);
@@ -2133,7 +2141,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         }
       `}</style>
 
-      {/* Modal Masuk Mode Admin (Untuk aksi massal, hapus, kolom & import) */}
       {adminModalOpen && (
         <div className="fixed inset-0 z-[130] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4">
           <div
@@ -2223,7 +2230,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
       )}
 
-      {/* Toast & Notifikasi 3D Modern */}
       {toasts.length > 0 && (
         <div
           role="status"
@@ -2275,7 +2281,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
       )}
 
-      {/* Header & Akses Admin */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-white flex flex-wrap items-center gap-2">
@@ -2408,7 +2413,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
       </div>
 
-      {/* Bar Ceklis Massal */}
       {isCrudUnlocked && selectedIds.length > 0 && (
         <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="font-semibold text-amber-200">{selectedIds.length} baris KPM diceklis</div>
@@ -2451,7 +2455,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
       )}
 
-      {/* Panel Kelola Kolom & Freeze */}
       {isCrudUnlocked && showColsPanel && (
         <div className="glass-blue p-4 rounded-2xl space-y-4">
           <form onSubmit={addColumnToSystem} className="flex flex-col sm:flex-row gap-2">
@@ -2623,7 +2626,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
       )}
 
-      {/* Bar Pencarian, Filter, Sort & Pengaturan Tampilan 25/50/100 */}
       <div className="flex flex-col lg:flex-row gap-2">
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-blue-200/70 absolute left-3 top-2.5" />
@@ -2720,7 +2722,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         )}
       </div>
 
-      {/* Tabel */}
       <div className="glass-blue rounded-2xl border border-cyan-400/20 shadow-2xl">
         <div ref={tableScrollRef} className="kpm-scroll-box w-full overflow-x-auto overflow-y-visible">
           <table className="w-full text-left text-xs border-collapse min-w-[680px]">
@@ -2926,7 +2927,9 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                       {pageStartIdx + idx + 1}
                     </td>
                     {effectiveDisplayColumns.map((col) => {
-                      const rawVal = getCellValue(row, col);
+                      const autoVal = computeAutoFormulaValue(row, col, getCellValue);
+                      const rawVal =
+                        autoVal !== null && autoVal !== "" ? autoVal : getCellValue(row, col);
                       const cfg = fieldConfigs[col] || {};
                       const displayVal =
                         rawVal === ""
@@ -3024,7 +3027,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           </table>
         </div>
 
-        {/* Footer Paginasi (25 / 50 / 100 / Semua) */}
         <div className="px-4 py-2.5 bg-[#071936] border-t border-cyan-400/20 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-200">
           <div>
             Menampilkan{" "}
@@ -3071,7 +3073,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
       </div>
 
-      {/* Modal Edit / Input Field Kosong (Tanpa perlu login Admin) */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="glass-blue w-full max-w-4xl max-h-[88vh] overflow-y-auto rounded-2xl p-5 space-y-4">
