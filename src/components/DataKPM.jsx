@@ -15,16 +15,21 @@ import {
   cleanKpmHeader,
   canonicalKpmHeader,
   getKpmCellValue,
+  getKpmDesaValue,
   normalizeKpmRow,
   formatChecklistDisplay,
   getChecklistItemCount,
   setChecklistItemCount,
   digitsOnly,
+  getRowNik,
+  getRowNoKk,
+  buildKkNameKeys,
   sanitizeKpmKey,
   buildKpmDedupKey,
+  detectDuplicateRows,
   computeAutoFormulaValue,
   applyAutoFormulasToRow,
-  isGraduasiRowEligible,
+  isGraduasiTextEligible,
   processExcelUploadWithRules,
 } from "../utils/kpmAutoFormula";
 import {
@@ -199,9 +204,17 @@ function prepareRowForFirebase(row = {}) {
   return safeObj;
 }
 
-function deduplicateExistingRows(rows = []) {
-  const res = processExcelUploadWithRules([], rows, []);
-  return { uniqueRows: res.rows, duplicateIds: [] };
+function normalizeRowsKeepDuplicates(rows = []) {
+  const seenIds = new Set();
+  return (Array.isArray(rows) ? rows : []).map((r, i) => {
+    const norm = normalizeKpmRow(r);
+    let baseId = sanitizeKpmKey(norm.id || buildKpmDedupKey(norm, i));
+    if (seenIds.has(baseId)) {
+      baseId = `${baseId}__dup_${i}`;
+    }
+    seenIds.add(baseId);
+    return { ...norm, id: baseId };
+  });
 }
 
 function detectBestHeaderRowIndex(matrix = []) {
@@ -316,7 +329,7 @@ async function readAllHeadersAndRowsFromFile(file) {
 
     rows.forEach((r) => {
       const normalized = normalizeKpmRow(r);
-      const existingDesa = String(getKpmCellValue(normalized, "DESA/KELURAHAN") || "").trim();
+      const existingDesa = getKpmDesaValue(normalized);
       if (!existingDesa && sheetDesa) normalized["DESA/KELURAHAN"] = sheetDesa;
 
       const rtVal = String(getKpmCellValue(normalized, "RT") || "").trim();
@@ -693,9 +706,9 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           return;
         }
 
-        const { uniqueRows } = deduplicateExistingRows(rawList);
-        safeSetStorage("ebukbes_kpm", JSON.stringify(uniqueRows));
-        onLocalSync?.({ kpmList: uniqueRows });
+        const normalizedList = normalizeRowsKeepDuplicates(rawList);
+        safeSetStorage("ebukbes_kpm", JSON.stringify(normalizedList));
+        onLocalSync?.({ kpmList: normalizedList });
         setLoadingDb(false);
       },
       (err) => {
@@ -788,8 +801,13 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   }, []);
 
   const normalizedKpmList = useMemo(
-    () => deduplicateExistingRows(Array.isArray(kpmList) ? kpmList : []).uniqueRows,
+    () => normalizeRowsKeepDuplicates(Array.isArray(kpmList) ? kpmList : []),
     [kpmList]
+  );
+
+  const duplicateInfo = useMemo(
+    () => detectDuplicateRows(normalizedKpmList),
+    [normalizedKpmList]
   );
 
   const columns = useMemo(() => {
@@ -859,24 +877,24 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const kabOptions = useMemo(() => {
     const s = new Set(
-      normalizedKpmList.map((r) => String(getKpmCellValue(r, "KABUPATEN") || "").trim()).filter(Boolean)
+      normalizedKpmList.map((r) => cleanKpmHeader(getKpmCellValue(r, "KABUPATEN")).toUpperCase()).filter(Boolean)
     );
     return ["SEMUA", ...Array.from(s).sort((a, b) => a.localeCompare(b, "id"))];
   }, [normalizedKpmList]);
 
   const kecOptions = useMemo(() => {
     const s = new Set(
-      normalizedKpmList.map((r) => String(getKpmCellValue(r, "KECAMATAN") || "").trim()).filter(Boolean)
+      normalizedKpmList.map((r) => cleanKpmHeader(getKpmCellValue(r, "KECAMATAN")).toUpperCase()).filter(Boolean)
     );
     return ["SEMUA", ...Array.from(s).sort((a, b) => a.localeCompare(b, "id"))];
   }, [normalizedKpmList]);
 
   const desaOptions = useMemo(() => {
-    const s = new Set(
-      normalizedKpmList
-        .map((r) => String(getKpmCellValue(r, "DESA/KELURAHAN") || "").trim())
-        .filter(Boolean)
-    );
+    const s = new Set();
+    normalizedKpmList.forEach((r) => {
+      const desaVal = getKpmDesaValue(r);
+      if (desaVal) s.add(desaVal);
+    });
     return ["SEMUA", ...Array.from(s).sort((a, b) => a.localeCompare(b, "id"))];
   }, [normalizedKpmList]);
 
@@ -997,13 +1015,16 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const base = normalizedKpmList.filter((row) => {
-      const kabVal = String(getKpmCellValue(row, "KABUPATEN") || "").trim();
-      const kecVal = String(getKpmCellValue(row, "KECAMATAN") || "").trim();
-      const desaVal = String(getKpmCellValue(row, "DESA/KELURAHAN") || "").trim();
+      const kabVal = cleanKpmHeader(getKpmCellValue(row, "KABUPATEN")).toUpperCase();
+      const kecVal = cleanKpmHeader(getKpmCellValue(row, "KECAMATAN")).toUpperCase();
+      const desaVal = getKpmDesaValue(row);
       const okKab = filterKab === "SEMUA" || kabVal === filterKab;
       const okKec = filterKec === "SEMUA" || kecVal === filterKec;
       const okDesa = filterDesa === "SEMUA" || desaVal === filterDesa;
-      const haystack = columns.map((c) => String(getKpmCellValue(row, c) || "").toLowerCase()).join(" ");
+      const haystack = [
+        ...columns.map((c) => String(getKpmCellValue(row, c) || "").toLowerCase()),
+        desaVal.toLowerCase(),
+      ].join(" ");
       return okKab && okKec && okDesa && (!q || haystack.includes(q));
     });
 
@@ -1153,27 +1174,29 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       updatedAt: witaNow,
     });
 
-    if (!editingId) {
-      const nikBaru = digitsOnly(getKpmCellValue(candidate, "NIK"));
-      const kkBaru = digitsOnly(getKpmCellValue(candidate, "NO KK"));
-      const namaBaru = String(getKpmCellValue(candidate, "NAMA") || "").trim().toLowerCase();
+    const nikBaru = getRowNik(candidate);
+    const kkBaru = getRowNoKk(candidate);
+    const kkKeysBaru = buildKkNameKeys(candidate);
 
-      const nikExist = nikBaru.length >= 8 && normalizedKpmList.some((r) => digitsOnly(getKpmCellValue(r, "NIK")) === nikBaru);
-      const kkNamaExist =
-        kkBaru &&
-        namaBaru &&
-        normalizedKpmList.some(
-          (r) =>
-            digitsOnly(getKpmCellValue(r, "NO KK")) === kkBaru &&
-            String(getKpmCellValue(r, "NAMA") || "").trim().toLowerCase() === namaBaru
-        );
+    const others = normalizedKpmList.filter((r) => String(r.id) !== String(editingId || ""));
 
+    if (nikBaru.length >= 8) {
+      const nikExist = others.some((r) => getRowNik(r) === nikBaru);
       if (nikExist) {
         pushToast("Ditolak (NIK Sama)", `NIK ${nikBaru} sudah terdaftar di database.`, "error");
         return;
       }
-      if (kkNamaExist) {
-        pushToast("Ditolak (KK + Nama Sama)", `Kombinasi NO KK ${kkBaru} dan NAMA sudah ada.`, "error");
+    } else if (kkKeysBaru.length > 0) {
+      const kkNameExist = others.some((r) => {
+        const existingKeys = buildKkNameKeys(r);
+        return existingKeys.some((k) => kkKeysBaru.includes(k));
+      });
+      if (kkNameExist) {
+        pushToast(
+          "Ditolak (NO KK + Nama Sama)",
+          `Kombinasi NO KK ${kkBaru} dan nama pengurus/istri/kepala keluarga sudah ada.`,
+          "error"
+        );
         return;
       }
     }
@@ -1209,6 +1232,35 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     try {
       await remove(ref(db, `kpm/${id}`));
       pushToast("Hapus Sukses", "Data KPM berhasil dihapus.", "success");
+    } catch (err) {
+      pushToast("Sync Gagal", err.message, "error");
+    }
+  };
+
+  const handleDeleteDuplicateRows = async () => {
+    if (!requireCrudAccess("menghapus data ganda", () => handleDeleteDuplicateRows())) return;
+    const info = detectDuplicateRows(normalizedKpmList);
+    if (info.removeDuplicateIds.length === 0) {
+      pushToast("Tidak Ada Data Ganda", "Semua baris sudah unik.", "info");
+      return;
+    }
+    if (!window.confirm(`Hapus ${info.removeDuplicateIds.length} baris data ganda (menyisakan 1 data utama)?`)) {
+      return;
+    }
+
+    const removeSet = new Set(info.removeDuplicateIds.map(String));
+    const nextList = normalizedKpmList.filter((r) => !removeSet.has(String(r.id)));
+    safeSetStorage("ebukbes_kpm", JSON.stringify(nextList));
+    onLocalSync?.({ kpmList: nextList });
+    setSelectedIds((prev) => prev.filter((id) => !removeSet.has(String(id))));
+
+    try {
+      await syncRowsToFirebase([], null, info.removeDuplicateIds);
+      pushToast(
+        "Data Ganda Dihapus",
+        `${info.removeDuplicateIds.length} baris ganda dihapus · ${nextList.length} data unik tersisa.`,
+        "success"
+      );
     } catch (err) {
       pushToast("Sync Gagal", err.message, "error");
     }
@@ -1251,11 +1303,19 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const handleDeduplicateNow = async () => {
     if (!requireCrudAccess("menjalankan cek anti-ganda")) return;
-    const { uniqueRows } = deduplicateExistingRows(normalizedKpmList);
-    safeSetStorage("ebukbes_kpm", JSON.stringify(uniqueRows));
-    onLocalSync?.({ kpmList: uniqueRows });
-    await syncRowsToFirebase(uniqueRows, null, []);
-    pushToast("Anti-Ganda Selesai", `${uniqueRows.length} data unik tersinkron.`, "success");
+    const info = detectDuplicateRows(normalizedKpmList);
+    if (info.removeDuplicateIds.length === 0) {
+      pushToast("Anti-Ganda Aman", `${normalizedKpmList.length} data unik, tidak ada duplikat.`, "success");
+      return;
+    }
+    safeSetStorage("ebukbes_kpm", JSON.stringify(info.uniqueRows));
+    onLocalSync?.({ kpmList: info.uniqueRows });
+    await syncRowsToFirebase([], null, info.removeDuplicateIds);
+    pushToast(
+      "Anti-Ganda Selesai",
+      `${info.removeDuplicateIds.length} data ganda dihapus · ${info.uniqueRows.length} data unik.`,
+      "success"
+    );
   };
 
   const addColumnToSystem = async (e) => {
@@ -1440,7 +1500,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       const rejectedTotal = uploadResult.rejectedNikCount + uploadResult.rejectedKkNamaCount;
       const detail = [
         `${uploadResult.insertedCount} masuk`,
-        uploadResult.backfilledCount > 0 ? `${uploadResult.backfilledCount} lengkapi field kosong` : null,
         rejectedTotal > 0
           ? `${rejectedTotal} ditolak (NIK: ${uploadResult.rejectedNikCount}, KK+Nama: ${uploadResult.rejectedKkNamaCount})`
           : null,
@@ -1615,6 +1674,12 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
               {isCrudUnlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
               {isCrudUnlocked ? "Admin Aktif" : "Mode View"}
             </button>
+            {duplicateInfo.duplicateCount > 0 && (
+              <span className="px-2.5 py-1 rounded-xl text-[11px] font-extrabold bg-yellow-400 text-slate-950 inline-flex items-center gap-1">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                {duplicateInfo.duplicateCount} Data Ganda (Kuning)
+              </span>
+            )}
             {(loadingDb || busySync) && <span className="text-xs text-cyan-300 font-normal">· Sinkronisasi...</span>}
           </h2>
           <p className="text-[11px] sm:text-xs text-blue-200/80 truncate">
@@ -1623,6 +1688,15 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
 
         <div className="flex flex-wrap gap-1.5 sm:gap-2 shrink-0">
+          {duplicateInfo.removableCount > 0 && (
+            <button
+              type="button"
+              onClick={handleDeleteDuplicateRows}
+              className="px-3 py-2 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 shadow-lg"
+            >
+              <Trash2 className="w-4 h-4" /> Hapus Data Ganda ({duplicateInfo.removableCount})
+            </button>
+          )}
           {isCrudUnlocked && (
             <>
               <button type="button" onClick={openCreate} className="btn-orange-gloss px-3 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5">
@@ -1660,6 +1734,25 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           </button>
         </div>
       </div>
+
+      {/* Banner Peringatan Data Ganda */}
+      {duplicateInfo.duplicateCount > 0 && (
+        <div className="p-3 rounded-2xl bg-yellow-400/20 border border-yellow-300/60 flex flex-wrap items-center justify-between gap-2 text-xs text-yellow-100">
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertTriangle className="w-4 h-4 text-yellow-300 shrink-0" />
+            <span>
+              Terdeteksi <b>{duplicateInfo.duplicateCount}</b> baris data ganda (berwarna kuning; <b>{duplicateInfo.removableCount}</b> baris duplikat siap dihapus).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleDeleteDuplicateRows}
+            className="px-3.5 py-1.5 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-extrabold inline-flex items-center gap-1.5"
+          >
+            <Trash2 className="w-3.5 h-3.5" /> Hapus Data Ganda
+          </button>
+        </div>
+      )}
 
       {isCrudUnlocked && selectedIds.length > 0 && (
         <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1709,18 +1802,18 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         </div>
       )}
 
-      {/* Search & Filter Card (Anti Terpotong di Semua Device) */}
-      <div className="glass-blue rounded-2xl p-3 border border-cyan-400/20 space-y-2.5">
-        <div className="relative w-full min-w-0">
-          <Search className="w-4 h-4 text-blue-200/70 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+      {/* Search & Filter Card */}
+      <div className="glass-blue rounded-2xl p-3.5 border border-cyan-400/20 space-y-3">
+        <div className="relative w-full">
+          <Search className="w-4 h-4 text-cyan-300 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Cari NO KK, NIK, NAMA, KABUPATEN, KECAMATAN, DESA/KELURAHAN..."
-            className="w-full min-w-0 pl-9 pr-9 py-2.5 rounded-xl bg-slate-950/75 border border-cyan-400/25 text-xs text-white focus:outline-none focus:border-cyan-400"
+            className="w-full pl-10 pr-10 py-3 rounded-xl bg-slate-950/80 border border-cyan-400/30 text-xs sm:text-sm text-white focus:outline-none focus:border-cyan-400"
           />
           {search && (
-            <button type="button" onClick={() => setSearch("")} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-blue-200/70 hover:text-white">
+            <button type="button" onClick={() => setSearch("")} className="absolute right-3 top-1/2 -translate-y-1/2 text-blue-200/70 hover:text-white">
               <X className="w-4 h-4" />
             </button>
           )}
@@ -1822,17 +1915,38 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
             <tbody className="divide-y divide-blue-200/10">
               {paginatedRows.map((row, idx) => {
                 const checked = isCrudUnlocked && selectedSet.has(String(row.id));
-                const isGraduasiRed = isGraduasiRowEligible(row, getKpmCellValue);
-                const rowBg = isGraduasiRed ? (checked ? "bg-[#6B1824]" : "bg-[#53111C]") : checked ? "bg-[#2C2A18]" : "bg-[#091D3D]";
-                const stickyFrozenBg = isGraduasiRed ? (checked ? "bg-[#7A1C2A]" : "bg-[#631422]") : checked ? "bg-[#2C2A18]" : "bg-[#0C254F]";
+                const isDuplicate = duplicateInfo.duplicateIds.has(String(row.id));
+
+                const rowBg = isDuplicate
+                  ? "bg-yellow-400/35 hover:bg-yellow-400/45"
+                  : checked
+                  ? "bg-[#2C2A18]"
+                  : "bg-[#091D3D]";
+
+                const stickyFrozenBg = isDuplicate
+                  ? "bg-yellow-500/45"
+                  : checked
+                  ? "bg-[#2C2A18]"
+                  : "bg-[#0C254F]";
+
                 return (
-                  <tr key={row.id} className={`transition ${isGraduasiRed ? "bg-rose-900/65 hover:bg-rose-800/75" : checked ? "bg-amber-500/15" : "hover:bg-blue-500/15"}`}>
+                  <tr
+                    key={row.id}
+                    title={isDuplicate ? `DATA GANDA: ${duplicateInfo.duplicateReasons.get(String(row.id)) || ""}` : undefined}
+                    className={`transition ${
+                      isDuplicate
+                        ? "bg-yellow-400/35 hover:bg-yellow-400/45"
+                        : checked
+                        ? "bg-amber-500/15"
+                        : "hover:bg-blue-500/15"
+                    }`}
+                  >
                     {isCrudUnlocked && (
-                      <td style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }} className={`p-2.5 sticky z-20 border-r ${isGraduasiRed ? "border-rose-400/35" : "border-blue-300/10"} ${rowBg}`}>
+                      <td style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }} className={`p-2.5 sticky z-20 border-r ${isDuplicate ? "border-yellow-300/60" : "border-blue-300/10"} ${rowBg}`}>
                         <button type="button" onClick={() => toggleSelectRow(row.id)}>{checked ? <CheckSquare className="w-4 h-4 text-amber-300" /> : <Square className="w-4 h-4 text-blue-200" />}</button>
                       </td>
                     )}
-                    <td style={{ width: NO_COL_WIDTH, minWidth: NO_COL_WIDTH, left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0 }} className={`p-2.5 sticky z-20 border-r ${isGraduasiRed ? "border-rose-400/35 text-rose-100 font-semibold" : "border-blue-300/10 text-blue-200/70"} ${rowBg}`}>
+                    <td style={{ width: NO_COL_WIDTH, minWidth: NO_COL_WIDTH, left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0 }} className={`p-2.5 sticky z-20 border-r ${isDuplicate ? "border-yellow-300/60 text-yellow-100 font-extrabold" : "border-blue-300/10 text-blue-200/70"} ${rowBg}`}>
                       {pageStartIdx + idx + 1}
                     </td>
                     {effectiveDisplayColumns.map((col) => {
@@ -1847,17 +1961,42 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                           : cfg.type === "checkbox" || col === "KOMPONEN"
                           ? parseChecklistValues(rawVal).join(", ") || "-"
                           : String(rawVal);
+
+                      const isGraduasiCol =
+                        col === "KET GRADUASI" || col === "KET. GRADUASI";
+                      const isGraduasiRedCell =
+                        isGraduasiCol && isGraduasiTextEligible(displayVal);
+
                       const isFrozen = frozenSet.has(col);
                       const colW = getResponsiveColWidth(col);
                       const isEditableName = col === "NAMA" || col === "NAMA KEPALA KELUARGA";
+
+                      const cellColorClass = isGraduasiRedCell
+                        ? "bg-red-600 text-white font-extrabold border-red-300/70"
+                        : isDuplicate
+                        ? "text-yellow-50 font-semibold"
+                        : isEditableName
+                        ? "font-semibold text-white"
+                        : "text-blue-50/90";
+
                       return (
                         <td
                           key={col}
                           style={{ width: colW, minWidth: colW, ...(isFrozen ? { left: effectiveFrozenLeftMap[col] } : {}) }}
-                          className={`p-2.5 whitespace-nowrap ${isFrozen ? `sticky z-20 border-r shadow-[2px_0_8px_rgba(2,6,23,0.5)] ${isGraduasiRed ? "border-rose-300/45" : "border-amber-400/35"} ${stickyFrozenBg}` : ""} ${isGraduasiRed ? "text-rose-50 font-medium" : isEditableName ? "font-semibold text-white" : "text-blue-50/90"}`}
+                          className={`p-2.5 whitespace-nowrap ${
+                            isFrozen
+                              ? `sticky z-20 border-r shadow-[2px_0_8px_rgba(2,6,23,0.5)] ${
+                                  isGraduasiRedCell
+                                    ? "border-red-300/70 bg-red-600"
+                                    : isDuplicate
+                                    ? `border-yellow-300/60 ${stickyFrozenBg}`
+                                    : `border-amber-400/35 ${stickyFrozenBg}`
+                                }`
+                              : ""
+                          } ${cellColorClass}`}
                         >
                           {isEditableName ? (
-                            <button type="button" onClick={() => openEdit(row)} className="text-left font-semibold underline underline-offset-4 text-white hover:text-amber-300">
+                            <button type="button" onClick={() => openEdit(row)} className={`text-left font-semibold underline underline-offset-4 hover:text-amber-300 ${isDuplicate ? "text-yellow-100" : "text-white"}`}>
                               {displayVal}
                             </button>
                           ) : (
@@ -1867,7 +2006,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                       );
                     })}
                     {isCrudUnlocked && (
-                      <td className={`p-2.5 border-l whitespace-nowrap ${isGraduasiRed ? "border-rose-400/35" : "border-blue-300/15"} ${rowBg} ${isCompactViewport ? "" : "sticky right-0 z-20"}`}>
+                      <td className={`p-2.5 border-l whitespace-nowrap ${isDuplicate ? "border-yellow-300/60" : "border-blue-300/15"} ${rowBg} ${isCompactViewport ? "" : "sticky right-0 z-20"}`}>
                         <div className="flex items-center gap-1.5">
                           <button type="button" onClick={() => openEdit(row)} className="p-1.5 rounded-lg bg-blue-500/30 hover:bg-blue-500/50 text-blue-100"><Pencil className="w-3.5 h-3.5" /></button>
                           <button type="button" onClick={() => deleteRecord(row.id)} className="p-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/35 text-orange-300"><Trash2 className="w-3.5 h-3.5" /></button>
