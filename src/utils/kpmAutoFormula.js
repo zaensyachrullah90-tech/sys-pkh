@@ -1,8 +1,309 @@
 // src/utils/kpmAutoFormula.js
 
-/**
- * Ambil tahun berjalan sesuai zona waktu WITA (UTC+8)
- */
+export const KPM_HEADER_ALIASES = {
+  "NO KK": [
+    "no kk",
+    "nomor kk",
+    "no_kk",
+    "nokk",
+    "kk",
+    "no. kk",
+    "no. kartu keluarga",
+    "nomor kartu keluarga",
+  ],
+  NIK: ["nik", "no nik", "nomor nik", "no_nik", "nik kpm"],
+  NAMA: [
+    "nama",
+    "nama kpm",
+    "nama lengkap",
+    "nama penerima",
+    "kepala keluarga",
+    "nama kepala keluarga",
+  ],
+  KABUPATEN: ["kabupaten", "kab", "kab.", "kabupaten/kota", "kota", "daerah"],
+  KECAMATAN: ["kecamatan", "kec", "kec.", "nama kecamatan"],
+  "DESA/KELURAHAN": [
+    "desa/kelurahan",
+    "kelurahan/desa",
+    "desa",
+    "kelurahan",
+    "desa kelurahan",
+    "kelurahan desa",
+    "nama desa",
+    "nama kelurahan",
+    "kampung",
+    "desakelurahan",
+    "kelurahandesa",
+  ],
+  "NAMA KEPALA KELUARGA": [
+    "nama kepala keluarga",
+    "kepala keluarga",
+    "nama",
+    "nama kpm",
+    "kk nama",
+    "nama kk",
+  ],
+  "NIK PENGURUS PKH": [
+    "nik pengurus pkh",
+    "nik pengurus",
+    "nik pkh",
+    "no nik pengurus",
+  ],
+  "NAMA PENGURUS": [
+    "nama pengurus",
+    "pengurus pkh",
+    "pengurus",
+    "nama pendamping",
+  ],
+  "TANGGAL LAHIR": ["tanggal lahir", "tgl lahir", "tgl. lahir"],
+  UMUR: ["umur", "usia"],
+  TTL: ["ttl", "tempat tanggal lahir", "tempat/tanggal lahir", "tgl lahir"],
+  ALAMAT: ["alamat", "alamat lengkap", "alamat rumah", "dusun"],
+  "RT RW": ["rt rw", "rt/rw", "rt_rw", "rtrw"],
+  RT: ["rt"],
+  RW: ["rw"],
+  DESIL: ["desil"],
+  KOHOR: ["kohor", "kohort", "no kohor"],
+  "MASA KEPESERTAAN": ["masa kepesertaan", "lama kepesertaan", "lama pkh"],
+  "NO REK": ["no rek", "no. rek", "nomor rekening", "no rekening", "rekening"],
+  BANK: ["bank", "nama bank"],
+  KOMPONEN: ["komponen", "komponen pkh", "jenis komponen"],
+  BANTUAN: ["bantuan", "jenis bantuan"],
+  USAHA: ["usaha", "jenis usaha", "usaha kpm"],
+  "MINAT BAKAT": ["minat bakat", "minat/bakat", "bakat"],
+  GRADUASI: ["graduasi", "status graduasi"],
+  "KET EKONOMI": ["ket ekonomi", "keterangan ekonomi"],
+  "NO.TELPOM": [
+    "no.telpom",
+    "no telpon",
+    "no. telpon",
+    "no hp",
+    "no. hp",
+    "hp",
+    "wa",
+    "no wa",
+    "telepon",
+    "telp",
+    "kontak",
+  ],
+  "NO HP": [
+    "no hp",
+    "no. hp",
+    "no.telpom",
+    "no telpon",
+    "hp",
+    "wa",
+    "no wa",
+    "telepon",
+    "telp",
+    "kontak",
+  ],
+  ISTRI: ["istri", "pasangan", "nama istri", "suami/istri"],
+  "KET GRADUASI": [
+    "ket graduasi",
+    "ket. graduasi",
+    "keterangan graduasi",
+    "catatan graduasi",
+  ],
+  "STATUS PERLINSOS": ["status perlinsos", "perlinsos", "status bansos"],
+  STATUS: ["status", "status kpm", "status bantuan", "keterangan"],
+  UPDATE_WITA: ["update_wita", "update wita", "updated_at", "tanggal update"],
+};
+
+const SYSTEM_META_KEYS = new Set([
+  "id",
+  "updatedAt",
+  "createdAt",
+  "kepalaKeluarga",
+  "noKK",
+  "nik",
+  "desa",
+]);
+
+export function cleanKpmHeader(raw) {
+  return String(raw ?? "")
+    .replace(/\u00A0/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function compactKpmKey(raw) {
+  return cleanKpmHeader(raw)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+export function canonicalKpmHeader(rawKey) {
+  const cleaned = cleanKpmHeader(rawKey);
+  if (!cleaned) return "";
+  const lower = cleaned.toLowerCase();
+  const compact = compactKpmKey(cleaned);
+
+  for (const [target, aliases] of Object.entries(KPM_HEADER_ALIASES)) {
+    if (
+      lower === target.toLowerCase() ||
+      compact === compactKpmKey(target) ||
+      aliases.some((a) => lower === a || compact === compactKpmKey(a))
+    ) {
+      return target;
+    }
+  }
+  return cleaned.toUpperCase();
+}
+
+export function getKpmCellValue(row, col) {
+  if (!row || typeof row !== "object") return "";
+  if (row[col] !== undefined && row[col] !== null && String(row[col]).trim() !== "") {
+    return row[col];
+  }
+  const canonicalCol = canonicalKpmHeader(col);
+  if (
+    canonicalCol &&
+    row[canonicalCol] !== undefined &&
+    row[canonicalCol] !== null &&
+    String(row[canonicalCol]).trim() !== ""
+  ) {
+    return row[canonicalCol];
+  }
+
+  const targetCompact = compactKpmKey(canonicalCol || col);
+  const aliases = KPM_HEADER_ALIASES[canonicalCol] || [];
+  const candidates = new Set([targetCompact, ...aliases.map((a) => compactKpmKey(a))]);
+
+  for (const [k, v] of Object.entries(row)) {
+    if (SYSTEM_META_KEYS.has(k)) continue;
+    if (v === undefined || v === null || String(v).trim() === "") continue;
+    if (candidates.has(compactKpmKey(k))) return v;
+  }
+  return "";
+}
+
+export function normalizeKpmRow(row = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(row || {})) {
+    if (k === "NO") continue;
+    if (SYSTEM_META_KEYS.has(k)) {
+      out[k] = v;
+      continue;
+    }
+    const label = canonicalKpmHeader(k) || cleanKpmHeader(k);
+    if (!label || label === "NO") continue;
+    const hasVal = v !== undefined && v !== null && String(v).trim() !== "";
+    if (hasVal || !(label in out)) {
+      out[label] = hasVal ? v : out[label] ?? "";
+    }
+  }
+
+  for (const target of Object.keys(KPM_HEADER_ALIASES)) {
+    const val = getKpmCellValue(out, target);
+    if (val !== "" && (out[target] === undefined || String(out[target]).trim() === "")) {
+      out[target] = val;
+    }
+  }
+
+  const namaVal = String(getKpmCellValue(out, "NAMA") || "").trim();
+  const kkNamaVal = String(getKpmCellValue(out, "NAMA KEPALA KELUARGA") || "").trim();
+  if (namaVal && !kkNamaVal) out["NAMA KEPALA KELUARGA"] = namaVal;
+  if (kkNamaVal && !namaVal) out["NAMA"] = kkNamaVal;
+  return out;
+}
+
+export function formatChecklistDisplay(rawVal) {
+  const parts = Array.isArray(rawVal)
+    ? rawVal
+    : String(rawVal ?? "")
+        .split(/[;,|]+/)
+        .map((x) => cleanKpmHeader(x))
+        .filter(Boolean);
+
+  const counts = new Map();
+  for (const item of parts) {
+    const match = item.match(/^(\d+)\s+(.+)$/i);
+    if (match) {
+      const qty = Number(match[1]);
+      const label = cleanKpmHeader(match[2]).toUpperCase();
+      if (!label) continue;
+      counts.set(label, (counts.get(label) || 0) + (Number.isFinite(qty) && qty > 0 ? qty : 1));
+    } else {
+      const label = item.toUpperCase();
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+  }
+
+  return Array.from(counts.entries()).map(([label, qty]) =>
+    qty > 1 ? `${qty} ${label}` : label
+  );
+}
+
+export function getChecklistItemCount(checklistArr, opt) {
+  const target = cleanKpmHeader(opt).toUpperCase();
+  if (!target) return 0;
+  let total = 0;
+  for (const item of checklistArr || []) {
+    const s = cleanKpmHeader(item);
+    const m = s.match(/^(\d+)\s+(.+)$/i);
+    if (m) {
+      const qty = Number(m[1]);
+      const label = cleanKpmHeader(m[2]).toUpperCase();
+      if (label === target) total += Number.isFinite(qty) && qty > 0 ? qty : 1;
+    } else if (s.toUpperCase() === target) {
+      total += 1;
+    }
+  }
+  return total;
+}
+
+export function setChecklistItemCount(checklistArr, opt, nextCount) {
+  const target = cleanKpmHeader(opt).toUpperCase();
+  const kept = (checklistArr || []).filter((item) => {
+    const s = cleanKpmHeader(item);
+    const m = s.match(/^(\d+)\s+(.+)$/i);
+    const label = cleanKpmHeader(m ? m[2] : s).toUpperCase();
+    return label !== target;
+  });
+  const count = Math.max(0, Number(nextCount) || 0);
+  if (count === 1) kept.push(target);
+  else if (count > 1) kept.push(`${count} ${target}`);
+  return kept;
+}
+
+export function digitsOnly(val) {
+  return String(val ?? "").replace(/\D+/g, "").trim();
+}
+
+export function normalizePersonName(val) {
+  return String(val ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function sanitizeKpmKey(key) {
+  return String(key || "item").replace(/[.#$/[\]]/g, "_");
+}
+
+export function buildKpmDedupKey(row, fallbackIdx = 0) {
+  const nik = digitsOnly(getKpmCellValue(row, "NIK") || row?.nik);
+  if (nik.length >= 8) return `nik_${nik}`;
+
+  const kk = digitsOnly(getKpmCellValue(row, "NO KK") || row?.noKK);
+  const nama = normalizePersonName(
+    getKpmCellValue(row, "NAMA") ||
+      getKpmCellValue(row, "NAMA KEPALA KELUARGA") ||
+      getKpmCellValue(row, "NAMA PENGURUS") ||
+      row?.nama ||
+      row?.kepalaKeluarga
+  );
+  const desa = normalizePersonName(getKpmCellValue(row, "DESA/KELURAHAN") || "");
+
+  if (kk && nama) return `kk_${kk}_${nama.replace(/\s+/g, "_")}`;
+  if (kk && desa) return `kk_${kk}_${desa.replace(/\s+/g, "_")}`;
+  if (kk) return `kk_${kk}`;
+  if (nama) return `nama_${nama.replace(/\s+/g, "_")}`;
+  return `row_${fallbackIdx}`;
+}
+
 export function getCurrentYearWita() {
   try {
     const parts = new Intl.DateTimeFormat("en-CA", {
@@ -16,9 +317,6 @@ export function getCurrentYearWita() {
   }
 }
 
-/**
- * Ambil tanggal hari ini (year, month 0-11, day 1-31) dalam WITA
- */
 function getTodayWita() {
   try {
     const str = new Intl.DateTimeFormat("en-CA", {
@@ -35,9 +333,6 @@ function getTodayWita() {
   }
 }
 
-/**
- * Hitung umur penuh (tahun) dari Date object
- */
 function calcAgeFromBirthDate(birthYear, birthMonth0, birthDay) {
   const { y, m, d } = getTodayWita();
   let age = y - birthYear;
@@ -47,110 +342,82 @@ function calcAgeFromBirthDate(birthYear, birthMonth0, birthDay) {
   return age >= 0 && age <= 130 ? age : null;
 }
 
-/**
- * Parse tanggal lahir dari string (TANGGAL LAHIR atau TTL)
- * Mendukung: YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY, atau teks seperti "RANTAU, 12-05-1985"
- */
 function parseBirthDateString(raw) {
   if (!raw) return null;
   const s = String(raw).trim();
   if (!s) return null;
 
-  // Format YYYY-MM-DD atau YYYY/MM/DD
   const iso = s.match(/(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
   if (iso) {
     const year = Number(iso[1]);
     const month = Number(iso[2]) - 1;
     const day = Number(iso[3]);
-    if (year >= 1900 && year <= getCurrentYearWita() && month >= 0 && month <= 11 && day >= 1 && day <= 31) {
+    if (
+      year >= 1900 &&
+      year <= getCurrentYearWita() &&
+      month >= 0 &&
+      month <= 11 &&
+      day >= 1 &&
+      day <= 31
+    ) {
       return { year, month, day };
     }
   }
 
-  // Format DD-MM-YYYY atau DD/MM/YYYY
   const dmy = s.match(/(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
   if (dmy) {
     const day = Number(dmy[1]);
     const month = Number(dmy[2]) - 1;
     const year = Number(dmy[3]);
-    if (year >= 1900 && year <= getCurrentYearWita() && month >= 0 && month <= 11 && day >= 1 && day <= 31) {
+    if (
+      year >= 1900 &&
+      year <= getCurrentYearWita() &&
+      month >= 0 &&
+      month <= 11 &&
+      day >= 1 &&
+      day <= 31
+    ) {
       return { year, month, day };
     }
   }
-
   return null;
 }
 
-/**
- * Ekstrak tanggal lahir dari 16 digit NIK Indonesia
- * Digit 7-8 = DD (+40 jika perempuan), 9-10 = MM, 11-12 = YY
- */
 function parseBirthDateFromNik(rawNik) {
-  const nik = String(rawNik ?? "").replace(/\D+/g, "");
+  const nik = digitsOnly(rawNik);
   if (nik.length < 12) return null;
-
   let day = Number(nik.slice(6, 8));
   const month = Number(nik.slice(8, 10)) - 1;
   const yy = Number(nik.slice(10, 12));
-
-  if (day > 40) day -= 40; // Koreksi kode tanggal perempuan pada NIK
-
+  if (day > 40) day -= 40;
   const currentYY = getCurrentYearWita() % 100;
   const year = yy <= currentYY ? 2000 + yy : 1900 + yy;
-
   if (month < 0 || month > 11 || day < 1 || day > 31) return null;
   return { year, month, day };
 }
 
-/**
- * 1. Hitung UMUR otomatis:
- * Prioritas: header "TANGGAL LAHIR" -> "TTL" -> "NIK"
- */
-export function calculateAutoAge(row, getCellValue) {
-  const tglLahirRaw =
-    getCellValue(row, "TANGGAL LAHIR") ||
-    getCellValue(row, "TTL") ||
-    "";
-
+export function calculateAutoAge(row, getCellValue = getKpmCellValue) {
+  const tglLahirRaw = getCellValue(row, "TANGGAL LAHIR") || getCellValue(row, "TTL") || "";
   let parsed = parseBirthDateString(tglLahirRaw);
   if (!parsed) {
-    const nikRaw = getCellValue(row, "NIK") || row?.nik || "";
-    parsed = parseBirthDateFromNik(nikRaw);
+    parsed = parseBirthDateFromNik(getCellValue(row, "NIK") || row?.nik || "");
   }
-
   if (!parsed) return { ageNumber: null, ageText: "" };
   const age = calcAgeFromBirthDate(parsed.year, parsed.month, parsed.day);
   if (age === null) return { ageNumber: null, ageText: "" };
-
   return { ageNumber: age, ageText: `${age} THN` };
 }
 
-/**
- * 2. Hitung MASA KEPESERTAAN otomatis dari KOHOR
- * Misal KOHOR 2018 & tahun berjalan 2026 => 8 TAHUN
- */
-export function calculateMasaKepesertaan(row, getCellValue) {
+export function calculateMasaKepesertaan(row, getCellValue = getKpmCellValue) {
   const kohorRaw = String(getCellValue(row, "KOHOR") || "").trim();
   const matchYear = kohorRaw.match(/\b(20\d{2}|19\d{2})\b/);
   if (!matchYear) return { years: null, text: "" };
-
-  const kohorYear = Number(matchYear[1]);
-  const currentYear = getCurrentYearWita();
-  const diff = currentYear - kohorYear;
-
+  const diff = getCurrentYearWita() - Number(matchYear[1]);
   if (diff < 0 || diff > 50) return { years: null, text: "" };
   return { years: diff, text: `${diff} TAHUN` };
 }
 
-/**
- * 3. Hitung KET. GRADUASI otomatis:
- * - Ada komponen LANSIA atau DISABILITAS => "TIDAK BISA DI GRADUASI"
- * - Tidak ada Lansia/Disabilitas:
- *   - Masa kepesertaan > 5 tahun => "BISA DI GRADUASI (> 5 TAHUN)"
- *   - ATAU Ket Ekonomi mengandung "MAMPU" (meski <= 5 tahun) => "BISA DI GRADUASI (MAMPU)"
- *   - Selain itu => "BELUM BISA DI GRADUASI"
- */
-export function calculateKetGraduasi(row, getCellValue, masaTahun) {
+export function calculateKetGraduasi(row, getCellValue = getKpmCellValue, masaTahun) {
   const komponen = String(getCellValue(row, "KOMPONEN") || "").toUpperCase();
   const ketEkonomi = String(getCellValue(row, "KET EKONOMI") || "").toUpperCase();
 
@@ -160,62 +427,33 @@ export function calculateKetGraduasi(row, getCellValue, masaTahun) {
     komponen.includes("DISABILI") ||
     komponen.includes("CACAT");
 
-  if (hasLansia || hasDisabilitas) {
-    return "TIDAK BISA DI GRADUASI";
-  }
+  if (hasLansia || hasDisabilitas) return "TIDAK BISA DI GRADUASI";
 
-  // Pastikan kata "MAMPU" bukan "TIDAK MAMPU" / "BELUM MAMPU" / "KURANG MAMPU"
   const isMampu =
     ketEkonomi.includes("MAMPU") &&
     !ketEkonomi.includes("TIDAK MAMPU") &&
     !ketEkonomi.includes("BELUM MAMPU") &&
     !ketEkonomi.includes("KURANG MAMPU");
 
-  if (isMampu) {
-    return "BISA DI GRADUASI (MAMPU)";
-  }
-
-  if (masaTahun !== null && masaTahun > 5) {
-    return "BISA DI GRADUASI (> 5 TAHUN)";
-  }
-
+  if (isMampu) return "BISA DI GRADUASI (MAMPU)";
+  if (masaTahun !== null && masaTahun > 5) return "BISA DI GRADUASI (> 5 TAHUN)";
   return "BELUM BISA DI GRADUASI";
 }
 
-/**
- * Fungsi utama: terapkan semua rumus otomatis ke 1 baris KPM
- * Mengembalikan string nilai untuk ditampilkan pada sel tabel/form
- */
-export function computeAutoFormulaValue(row, col, getCellValue) {
+export function computeAutoFormulaValue(row, col, getCellValue = getKpmCellValue) {
   const upperCol = String(col || "").trim().toUpperCase();
-
-  if (upperCol === "UMUR" || upperCol === "TANGGAL LAHIR") {
-    // Jika kolomnya memang "UMUR", selalu hitung otomatis
-    if (upperCol === "UMUR") {
-      return calculateAutoAge(row, getCellValue).ageText;
-    }
-    return null;
-  }
-
-  if (upperCol === "MASA KEPESERTAAN") {
-    return calculateMasaKepesertaan(row, getCellValue).text;
-  }
-
+  if (upperCol === "UMUR") return calculateAutoAge(row, getCellValue).ageText;
+  if (upperCol === "MASA KEPESERTAAN") return calculateMasaKepesertaan(row, getCellValue).text;
   if (upperCol === "KET GRADUASI" || upperCol === "KET. GRADUASI") {
     const { years } = calculateMasaKepesertaan(row, getCellValue);
     return calculateKetGraduasi(row, getCellValue, years);
   }
-
   return null;
 }
 
-/**
- * Menerapkan hasil rumus ke object baris (dipakai saat Simpan / Upload Excel)
- * Hanya mengisi kolom jika header tersebut ada di daftar kolom aktif
- */
-export function applyAutoFormulasToRow(row, activeColumns = [], getCellValue) {
+export function applyAutoFormulasToRow(row, activeColumns = [], getCellValue = getKpmCellValue) {
   const next = { ...row };
-  const colSet = new Set(activeColumns.map((c) => String(c || "").toUpperCase()));
+  const colSet = new Set(activeColumns.map((c) => canonicalKpmHeader(c)));
 
   if (colSet.has("UMUR")) {
     const { ageText } = calculateAutoAge(next, getCellValue);
@@ -228,10 +466,130 @@ export function applyAutoFormulasToRow(row, activeColumns = [], getCellValue) {
   }
 
   if (colSet.has("KET GRADUASI") || colSet.has("KET. GRADUASI")) {
-    const ket = calculateKetGraduasi(next, getCellValue, masa.years);
-    if (colSet.has("KET. GRADUASI")) next["KET. GRADUASI"] = ket;
-    else next["KET GRADUASI"] = ket;
+    next["KET GRADUASI"] = calculateKetGraduasi(next, getCellValue, masa.years);
   }
-
   return next;
+}
+
+export function isGraduasiRowEligible(row, getCellValue = getKpmCellValue) {
+  const autoKet = computeAutoFormulaValue(row, "KET GRADUASI", getCellValue);
+  const rawKet = String(getCellValue(row, "KET GRADUASI") || "").toUpperCase();
+  const combined = `${String(autoKet || "").toUpperCase()} ${rawKet}`.trim();
+  if (!combined) return false;
+  if (
+    combined.includes("TIDAK BISA DI GRADUASI") ||
+    combined.includes("BELUM BISA DI GRADUASI") ||
+    combined.includes("TIDAK BISA GRADUASI")
+  ) {
+    return false;
+  }
+  return (
+    combined.includes("BISA DI GRADUASI") ||
+    combined.includes("BISA GRADUASI") ||
+    combined.includes("SIAP GRADUASI")
+  );
+}
+
+/**
+ * Aturan Upload Excel:
+ * - Tolak jika NIK sudah ada (kecuali field kosong pada data lama seperti DESA/KELURAHAN/KELURAHAN/DESA -> diisi)
+ * - Tolak jika NO KK + NAMA sudah ada
+ * - Masukkan jika belum ada yang sama
+ */
+export function processExcelUploadWithRules(existingRows = [], incomingRows = [], activeColumns = []) {
+  const baseRows = (Array.isArray(existingRows) ? existingRows : []).map((r, i) => {
+    const norm = normalizeKpmRow(r);
+    return { ...norm, id: sanitizeKpmKey(norm.id || buildKpmDedupKey(norm, i)) };
+  });
+
+  const nikIndex = new Map();
+  const kkNamaIndex = new Map();
+
+  baseRows.forEach((row, idx) => {
+    const nik = digitsOnly(getKpmCellValue(row, "NIK"));
+    const kk = digitsOnly(getKpmCellValue(row, "NO KK"));
+    const nama = normalizePersonName(
+      getKpmCellValue(row, "NAMA") || getKpmCellValue(row, "NAMA KEPALA KELUARGA")
+    );
+    if (nik.length >= 8 && !nikIndex.has(nik)) nikIndex.set(nik, idx);
+    if (kk && nama && !kkNamaIndex.has(`${kk}__${nama}`)) kkNamaIndex.set(`${kk}__${nama}`, idx);
+  });
+
+  const nextRows = [...baseRows];
+  let insertedCount = 0;
+  let backfilledCount = 0;
+  let rejectedNikCount = 0;
+  let rejectedKkNamaCount = 0;
+  const rejectedSamples = [];
+
+  (Array.isArray(incomingRows) ? incomingRows : []).forEach((raw, i) => {
+    const norm = normalizeKpmRow(raw);
+    const nik = digitsOnly(getKpmCellValue(norm, "NIK"));
+    const kk = digitsOnly(getKpmCellValue(norm, "NO KK"));
+    const nama = normalizePersonName(
+      getKpmCellValue(norm, "NAMA") || getKpmCellValue(norm, "NAMA KEPALA KELUARGA")
+    );
+    const kkNamaKey = kk && nama ? `${kk}__${nama}` : "";
+
+    const existingNikIdx = nik.length >= 8 ? nikIndex.get(nik) : undefined;
+    const existingKkNamaIdx = kkNamaKey ? kkNamaIndex.get(kkNamaKey) : undefined;
+
+    if (existingNikIdx !== undefined) {
+      const existingRow = nextRows[existingNikIdx];
+      let filledAny = false;
+      const merged = { ...existingRow };
+
+      for (const [k, v] of Object.entries(norm)) {
+        if (SYSTEM_META_KEYS.has(k)) continue;
+        const incomingStr = String(v ?? "").trim();
+        if (!incomingStr || incomingStr === "-") continue;
+        const currentVal = String(getKpmCellValue(merged, k) ?? "").trim();
+        if (!currentVal || currentVal === "-") {
+          merged[k] = v;
+          filledAny = true;
+        }
+      }
+
+      if (filledAny) {
+        const withFormula = applyAutoFormulasToRow(merged, activeColumns, getKpmCellValue);
+        nextRows[existingNikIdx] = { ...withFormula, id: existingRow.id };
+        backfilledCount += 1;
+      } else {
+        rejectedNikCount += 1;
+        if (rejectedSamples.length < 5) {
+          rejectedSamples.push(`NIK ${nik} (${nama || "-"})`);
+        }
+      }
+      return;
+    }
+
+    if (existingKkNamaIdx !== undefined) {
+      rejectedKkNamaCount += 1;
+      if (rejectedSamples.length < 5) {
+        rejectedSamples.push(`NO KK ${kk} + ${nama}`);
+      }
+      return;
+    }
+
+    const dedupKey = sanitizeKpmKey(buildKpmDedupKey(norm, baseRows.length + i));
+    const finalRow = applyAutoFormulasToRow(
+      { ...norm, id: dedupKey },
+      activeColumns,
+      getKpmCellValue
+    );
+    nextRows.push(finalRow);
+    insertedCount += 1;
+
+    if (nik.length >= 8) nikIndex.set(nik, nextRows.length - 1);
+    if (kkNamaKey) kkNamaIndex.set(kkNamaKey, nextRows.length - 1);
+  });
+
+  return {
+    rows: nextRows,
+    insertedCount,
+    backfilledCount,
+    rejectedNikCount,
+    rejectedKkNamaCount,
+    rejectedSamples,
+  };
 }
