@@ -722,17 +722,25 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         }
 
         const dedup = deduplicateRowsAuto(rawList);
+        const uniqueIds = new Set(dedup.uniqueRows.map((u) => String(u.id)));
+        const staleFirebaseKeys = rawList
+          .map((r) => String(r.id))
+          .filter((id) => !uniqueIds.has(id));
+
         safeSetStorage("ebukbes_kpm", JSON.stringify(dedup.uniqueRows));
         onLocalSync?.({ kpmList: dedup.uniqueRows });
         setLoadingDb(false);
 
-        // Hapus otomatis data ganda dari Firebase jika terdeteksi
-        if (dedup.removedCount > 0 && !autoCleanRunningRef.current) {
+        if (staleFirebaseKeys.length > 0 && !autoCleanRunningRef.current) {
           autoCleanRunningRef.current = true;
-          const staleIds = rawList
-            .map((r) => String(r.id))
-            .filter((id) => !dedup.uniqueRows.some((u) => String(u.id) === id));
-          syncRowsToFirebase(dedup.uniqueRows, null, staleIds)
+          syncRowsToFirebase(dedup.uniqueRows, null, staleFirebaseKeys)
+            .then(() => {
+              pushToast(
+                "Auto Anti-Ganda",
+                `${staleFirebaseKeys.length} data ganda dihapus otomatis di database.`,
+                "info"
+              );
+            })
             .catch(() => {})
             .finally(() => {
               autoCleanRunningRef.current = false;
@@ -828,7 +836,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Selalu otomatis bersih dari data ganda di memori
   const normalizedKpmList = useMemo(
     () => deduplicateRowsAuto(Array.isArray(kpmList) ? kpmList : []).uniqueRows,
     [kpmList]
@@ -901,14 +908,18 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
   const kabOptions = useMemo(() => {
     const s = new Set(
-      normalizedKpmList.map((r) => cleanKpmHeader(getKpmCellValue(r, "KABUPATEN")).toUpperCase()).filter(Boolean)
+      normalizedKpmList
+        .map((r) => cleanKpmHeader(getKpmCellValue(r, "KABUPATEN")).toUpperCase())
+        .filter(Boolean)
     );
     return ["SEMUA", ...Array.from(s).sort((a, b) => a.localeCompare(b, "id"))];
   }, [normalizedKpmList]);
 
   const kecOptions = useMemo(() => {
     const s = new Set(
-      normalizedKpmList.map((r) => cleanKpmHeader(getKpmCellValue(r, "KECAMATAN")).toUpperCase()).filter(Boolean)
+      normalizedKpmList
+        .map((r) => cleanKpmHeader(getKpmCellValue(r, "KECAMATAN")).toUpperCase())
+        .filter(Boolean)
     );
     return ["SEMUA", ...Array.from(s).sort((a, b) => a.localeCompare(b, "id"))];
   }, [normalizedKpmList]);
@@ -946,7 +957,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       [target]: {
         type: configType,
         options: parsedOptions,
-        strictSelect: configType === "select" || configType === "checkbox" ? configStrictSelect : false,
+        strictSelect:
+          configType === "select" || configType === "checkbox" ? configStrictSelect : false,
       },
     };
     setFieldConfigs(nextConfigs);
@@ -1185,7 +1197,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
     try {
       await syncRowsToFirebase([record], null, deleteIds);
-      pushToast(editingId ? "Update Tersimpan" : "Data Tersimpan", `"${getRowNameForSort(record) || dedupKey}" tersimpan (anti-ganda aktif).`, "success");
+      pushToast(
+        editingId ? "Update Tersimpan" : "Data Tersimpan",
+        `"${getRowNameForSort(record) || dedupKey}" tersimpan (anti-ganda aktif).`,
+        "success"
+      );
     } catch (err) {
       pushToast("Sync Tertunda", `Tersimpan lokal, gagal sync Firebase: ${err.message}`, "error");
     }
@@ -1264,7 +1280,9 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     setDeletedHeaders(nextDeleted);
     safeSetStorage("ebukbes_deleted_cols", JSON.stringify(nextDeleted));
     publishViewSettingsToFirebase({ deletedHeaders: nextDeleted });
-    const nextExtra = Array.from(new Set([...columns.filter((c) => !BASE_KPM_COLUMNS.includes(c)), key]));
+    const nextExtra = Array.from(
+      new Set([...columns.filter((c) => !BASE_KPM_COLUMNS.includes(c)), key])
+    );
     safeSetStorage("ebukbes_cols", JSON.stringify(nextExtra));
     onLocalSync?.({ extraColumns: nextExtra });
     await set(ref(db, "schema/kpmColumns"), nextExtra);
@@ -1287,7 +1305,9 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       deleteFieldPatch[`kpm/${copy.id}/${encodeFbKey(oldKey)}`] = null;
       return copy;
     });
-    const nextExtra = Array.from(new Set([...columns.filter((c) => !BASE_KPM_COLUMNS.includes(c) && c !== oldKey), newKey]));
+    const nextExtra = Array.from(
+      new Set([...columns.filter((c) => !BASE_KPM_COLUMNS.includes(c) && c !== oldKey), newKey])
+    );
     safeSetStorage("ebukbes_kpm", JSON.stringify(nextList));
     safeSetStorage("ebukbes_cols", JSON.stringify(nextExtra));
     onLocalSync?.({ kpmList: nextList, extraColumns: nextExtra });
@@ -1338,16 +1358,26 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       if (bulkMode === "SET") nextVal = bulkValue;
       else if (bulkMode === "PREFIX") nextVal = `${bulkValue}${prevVal}`;
       else if (bulkMode === "SUFFIX") nextVal = `${prevVal}${bulkValue}`;
-      else if (bulkMode === "REPLACE") nextVal = bulkReplaceFrom ? prevVal.split(bulkReplaceFrom).join(bulkValue) : prevVal;
+      else if (bulkMode === "REPLACE")
+        nextVal = bulkReplaceFrom ? prevVal.split(bulkReplaceFrom).join(bulkValue) : prevVal;
       else if (bulkMode === "CLEAR") nextVal = "";
-      return normalizeKpmRow({ ...row, [bulkField]: nextVal, UPDATE_WITA: witaNow, updatedAt: witaNow });
+      return normalizeKpmRow({
+        ...row,
+        [bulkField]: nextVal,
+        UPDATE_WITA: witaNow,
+        updatedAt: witaNow,
+      });
     });
     const dedup = deduplicateRowsAuto(updatedRows, columns);
     safeSetStorage("ebukbes_kpm", JSON.stringify(dedup.uniqueRows));
     onLocalSync?.({ kpmList: dedup.uniqueRows });
     await syncRowsToFirebase(dedup.uniqueRows, null, dedup.removedIds);
     setBulkModalOpen(false);
-    pushToast("Edit Massal Sukses", `${targetIds.size} baris diperbarui · ${dedup.removedCount} ganda dihapus.`, "success");
+    pushToast(
+      "Edit Massal Sukses",
+      `${targetIds.size} baris diperbarui · ${dedup.removedCount} ganda dihapus.`,
+      "success"
+    );
   };
 
   const applyMassFormat = async (e) => {
@@ -1357,7 +1387,9 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     if (targetRows.length === 0) return;
     const witaNow = getWitaNow();
     const targetIds = new Set(targetRows.map((r) => String(r.id)));
-    const allHeaders = Array.from(new Set([...PREFERRED_ORDER, ...columns])).filter((h) => !HIDDEN_DISPLAY_HEADERS.has(h));
+    const allHeaders = Array.from(new Set([...PREFERRED_ORDER, ...columns])).filter(
+      (h) => !HIDDEN_DISPLAY_HEADERS.has(h)
+    );
     const updatedRows = normalizedKpmList.map((row) => {
       if (!targetIds.has(String(row.id))) return row;
       const next = normalizeKpmRow({ ...row });
@@ -1374,9 +1406,15 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         else if (textCaseMode === "LOWER") val = val.toLowerCase();
         next[col] = val;
       }
-      if (presetKab.trim()) next["KABUPATEN"] = textCaseMode === "TITLE" ? toTitleCase(presetKab.trim()) : presetKab.trim().toUpperCase();
-      if (presetKec.trim()) next["KECAMATAN"] = textCaseMode === "TITLE" ? toTitleCase(presetKec.trim()) : presetKec.trim().toUpperCase();
-      if (presetDesa.trim()) next["DESA/KELURAHAN"] = textCaseMode === "TITLE" ? toTitleCase(presetDesa.trim()) : presetDesa.trim().toUpperCase();
+      if (presetKab.trim())
+        next["KABUPATEN"] =
+          textCaseMode === "TITLE" ? toTitleCase(presetKab.trim()) : presetKab.trim().toUpperCase();
+      if (presetKec.trim())
+        next["KECAMATAN"] =
+          textCaseMode === "TITLE" ? toTitleCase(presetKec.trim()) : presetKec.trim().toUpperCase();
+      if (presetDesa.trim())
+        next["DESA/KELURAHAN"] =
+          textCaseMode === "TITLE" ? toTitleCase(presetDesa.trim()) : presetDesa.trim().toUpperCase();
       if (presetStatus.trim()) next["STATUS"] = presetStatus.trim();
       next["UPDATE_WITA"] = witaNow;
       next.updatedAt = witaNow;
@@ -1387,7 +1425,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     onLocalSync?.({ kpmList: dedup.uniqueRows });
     await syncRowsToFirebase(dedup.uniqueRows, null, dedup.removedIds);
     setFormatModalOpen(false);
-    pushToast("Format Massal Sukses", `${targetIds.size} baris diformat · ${dedup.removedCount} ganda dihapus.`, "success");
+    pushToast(
+      "Format Massal Sukses",
+      `${targetIds.size} baris diformat · ${dedup.removedCount} ganda dihapus.`,
+      "success"
+    );
   };
 
   const handleExcelUpload = async (e) => {
@@ -1413,7 +1455,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       }
 
       const uploadedHeaders = Array.from(
-        new Set((rawHeaders || []).map(canonicalKpmHeader).filter((h) => h && !HIDDEN_DISPLAY_HEADERS.has(h)))
+        new Set(
+          (rawHeaders || [])
+            .map(canonicalKpmHeader)
+            .filter((h) => h && !HIDDEN_DISPLAY_HEADERS.has(h))
+        )
       );
 
       const uploadResult = processExcelUploadWithRules(
@@ -1457,11 +1503,13 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
     const bodyHtml = filtered
       .map(
         (row, idx) =>
-          `<tr><td>${idx + 1}</td>${printCols.map((c) => `<td>${escapeHtml(getKpmCellValue(row, c) || "-")}</td>`).join("")}</tr>`
+          `<tr><td>${idx + 1}</td>${printCols
+            .map((c) => `<td>${escapeHtml(getKpmCellValue(row, c) || "-")}</td>`)
+            .join("")}</tr>`
       )
       .join("");
     win.document.write(
-      `<!doctype html><html><head><style>@page{size:landscape;margin:10mm}table{width:100%;border-collapse:collapse}th,td{border:1px solid #cbd5e1;padding:4px;font-size:9px}</style></head><body><table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table><script>window.onload=()=>window.print()</script></body></html>`
+      `<!doctype html><html><head><title>Rekap KPM</title><style>@page{size:landscape;margin:10mm}table{width:100%;border-collapse:collapse}th,td{border:1px solid #cbd5e1;padding:4px;font-size:9px}</style></head><body><h3>Database KPM (${filtered.length} Data)</h3><table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table><script>window.onload=()=>window.print()</script></body></html>`
     );
     win.document.close();
   };
@@ -1506,7 +1554,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
       {adminModalOpen && (
         <div className="fixed inset-0 z-[130] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className={`admin-modal-anim ${adminErrorShake ? "admin-shake" : ""} glass-blue w-full max-w-sm rounded-3xl p-6 border border-amber-400/40 space-y-4`}>
+          <div
+            className={`admin-modal-anim ${
+              adminErrorShake ? "admin-shake" : ""
+            } glass-blue w-full max-w-sm rounded-3xl p-6 border border-amber-400/40 space-y-4`}
+          >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-3">
                 <div className="w-11 h-11 rounded-2xl bg-amber-400/20 border border-amber-300/50 flex items-center justify-center text-amber-300">
@@ -1517,7 +1569,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                   <p className="text-[11px] text-blue-200/80">Buka ceklis, tambah, upload & hapus</p>
                 </div>
               </div>
-              <button type="button" onClick={() => setAdminModalOpen(false)} className="p-1 text-blue-200 hover:text-white">
+              <button
+                type="button"
+                onClick={() => setAdminModalOpen(false)}
+                className="p-1 text-blue-200 hover:text-white"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -1535,7 +1591,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                   placeholder="Masukkan kode Admin..."
                   className="w-full px-3.5 py-2.5 pr-10 rounded-xl bg-slate-950/85 border border-amber-300/35 text-sm text-white"
                 />
-                <button type="button" onClick={() => setAdminShowPin((v) => !v)} className="absolute right-2.5 top-2.5 text-blue-200/75 hover:text-white">
+                <button
+                  type="button"
+                  onClick={() => setAdminShowPin((v) => !v)}
+                  className="absolute right-2.5 top-2.5 text-blue-200/75 hover:text-white"
+                >
                   {adminShowPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
@@ -1546,10 +1606,17 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 </div>
               )}
               <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setAdminModalOpen(false)} className="px-4 py-2 rounded-xl bg-slate-800 text-xs text-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setAdminModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-xs text-slate-200"
+                >
                   Batal
                 </button>
-                <button type="submit" className="btn-orange-gloss px-5 py-2 rounded-xl text-xs font-bold text-white inline-flex items-center gap-1.5">
+                <button
+                  type="submit"
+                  className="btn-orange-gloss px-5 py-2 rounded-xl text-xs font-bold text-white inline-flex items-center gap-1.5"
+                >
                   <Unlock className="w-3.5 h-3.5" /> Buka Admin
                 </button>
               </div>
@@ -1559,7 +1626,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       )}
 
       {toasts.length > 0 && (
-        <div role="status" aria-live="polite" className="fixed top-4 right-4 z-[140] flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2rem)] pointer-events-none">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-4 right-4 z-[140] flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"
+        >
           {toasts.map((t) => (
             <div
               key={t.id}
@@ -1572,12 +1643,22 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                   : "bg-emerald-950/95 border-emerald-400/60 text-emerald-100"
               }`}
             >
-              {t.variant === "error" ? <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" /> : <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-300" />}
+              {t.variant === "error" ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-300" />
+              )}
               <div className="flex-1 min-w-0">
-                <div className="font-extrabold flex items-center gap-1"><Sparkles className="w-3 h-3 opacity-80" /> {t.title}</div>
+                <div className="font-extrabold flex items-center gap-1">
+                  <Sparkles className="w-3 h-3 opacity-80" /> {t.title}
+                </div>
                 <div className="opacity-90 break-words mt-0.5">{t.message}</div>
               </div>
-              <button type="button" onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))} className="opacity-70 hover:opacity-100">
+              <button
+                type="button"
+                onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
+                className="opacity-70 hover:opacity-100"
+              >
                 <X className="w-3.5 h-3.5" />
               </button>
               <span className="toast-bar absolute bottom-0 left-0 right-0 h-[3px] bg-white/40" />
@@ -1587,14 +1668,16 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       )}
 
       {/* Header Card */}
-      <div className="glass-blue rounded-2xl p-4 border border-cyan-400/20 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-base sm:text-lg font-bold text-white flex flex-wrap items-center gap-2">
-            <span>Database KPM ({filtered.length} / {normalizedKpmList.length})</span>
+      <div className="glass-blue rounded-2xl p-4 border border-cyan-400/20 flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <h2 className="text-base sm:text-lg font-bold text-white whitespace-nowrap">
+              Database KPM ({filtered.length} / {normalizedKpmList.length})
+            </h2>
             <button
               type="button"
               onClick={handleToggleLock}
-              className={`px-2.5 py-1 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 border ${
+              className={`px-2.5 py-1 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 border whitespace-nowrap shrink-0 ${
                 isCrudUnlocked
                   ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/45"
                   : "bg-slate-900/90 text-amber-300 border-amber-400/45"
@@ -1603,47 +1686,107 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
               {isCrudUnlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
               {isCrudUnlocked ? "Admin Aktif" : "Mode View"}
             </button>
-            {(loadingDb || busySync) && <span className="text-xs text-cyan-300 font-normal">· Sinkronisasi...</span>}
-          </h2>
-          <p className="text-[11px] sm:text-xs text-blue-200/80 truncate">
-            {effectiveDisplayColumns.length} Tampil · {hiddenHeaders.length} Hidden · {frozenColumns.length} Freeze ({frozenColumns.join(", ") || "tidak ada"})
+            {(loadingDb || busySync) && (
+              <span className="text-xs text-cyan-300 font-normal whitespace-nowrap">
+                · Sinkronisasi...
+              </span>
+            )}
+          </div>
+
+          <p className="text-[11px] sm:text-xs text-blue-200/80">
+            {effectiveDisplayColumns.length} Tampil · {hiddenHeaders.length} Hidden ·{" "}
+            {frozenColumns.length} Freeze ({frozenColumns.join(", ") || "tidak ada"})
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {isCrudUnlocked && (
             <>
-              <button type="button" onClick={openCreate} className="btn-orange-gloss px-3 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={openCreate}
+                className="btn-orange-gloss px-3 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
                 <Plus className="w-4 h-4" /> Tambah KPM
               </button>
-              <button type="button" onClick={handleDeduplicateNow} className="px-3 py-2 rounded-xl bg-teal-600/85 hover:bg-teal-500 text-white text-xs font-semibold inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleDeduplicateNow}
+                className="px-3 py-2 rounded-xl bg-teal-600/85 hover:bg-teal-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
                 <ShieldCheck className="w-4 h-4" /> Bersihkan Ganda
               </button>
-              <button type="button" onClick={() => { setBulkScope(selectedIds.length > 0 ? "SELECTED" : "FILTERED"); setBulkModalOpen(true); }} className="px-3 py-2 rounded-xl bg-indigo-600/85 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkScope(selectedIds.length > 0 ? "SELECTED" : "FILTERED");
+                  setBulkModalOpen(true);
+                }}
+                className="px-3 py-2 rounded-xl bg-indigo-600/85 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
                 <Layers className="w-4 h-4" /> Edit Massal
               </button>
-              <button type="button" onClick={() => { setFormatScope(selectedIds.length > 0 ? "SELECTED" : "ALL"); setFormatModalOpen(true); }} className="px-3 py-2 rounded-xl bg-amber-500/90 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setFormatScope(selectedIds.length > 0 ? "SELECTED" : "ALL");
+                  setFormatModalOpen(true);
+                }}
+                className="px-3 py-2 rounded-xl bg-amber-500/90 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
                 <Wand2 className="w-4 h-4" /> Format Data
               </button>
-              <button type="button" onClick={() => setShowColsPanel((v) => !v)} className="glass-blue px-3 py-2 rounded-xl text-blue-100 text-xs font-semibold inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowColsPanel((v) => !v)}
+                className="glass-blue px-3 py-2 rounded-xl text-blue-100 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
                 <Columns className="w-4 h-4 text-orange-400" /> Kolom & Freeze
               </button>
-              <label className="px-3 py-2 rounded-xl bg-blue-600/80 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+              <label className="px-3 py-2 rounded-xl bg-blue-600/80 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0">
                 <Upload className="w-4 h-4" /> {importing ? "Mapping..." : "Upload Excel"}
-                <input type="file" accept=".xlsx,.xls,.csv" onChange={handleExcelUpload} className="hidden" />
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={handleExcelUpload}
+                  className="hidden"
+                />
               </label>
-              <button type="button" onClick={handleDeleteAll} disabled={normalizedKpmList.length === 0} className="px-3 py-2 rounded-xl bg-red-900/70 hover:bg-red-800 disabled:opacity-40 text-red-100 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={handleDeleteAll}
+                disabled={normalizedKpmList.length === 0}
+                className="px-3 py-2 rounded-xl bg-red-900/70 hover:bg-red-800 disabled:opacity-40 text-red-100 text-xs font-semibold whitespace-nowrap shrink-0"
+              >
                 Hapus Semua
               </button>
             </>
           )}
-          <button type="button" onClick={handleExportPDF} className="px-3 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1">
+          <button
+            type="button"
+            onClick={handleExportPDF}
+            className="px-3 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
             <Printer className="w-3.5 h-3.5" /> PDF
           </button>
-          <button type="button" onClick={() => { exportRowsToExcel(filtered, effectiveDisplayColumns); pushToast("Export XLSX", `${filtered.length} baris diekspor.`, "success"); }} className="px-3 py-2 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              exportRowsToExcel(filtered, effectiveDisplayColumns);
+              pushToast("Export XLSX", `${filtered.length} baris diekspor.`, "success");
+            }}
+            className="px-3 py-2 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
             <Download className="w-3.5 h-3.5" /> XLSX
           </button>
-          <button type="button" onClick={() => { exportRowsToCSV(filtered, effectiveDisplayColumns); pushToast("Export CSV", `${filtered.length} baris diekspor.`, "success"); }} className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-blue-100 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => {
+              exportRowsToCSV(filtered, effectiveDisplayColumns);
+              pushToast("Export CSV", `${filtered.length} baris diekspor.`, "success");
+            }}
+            className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-blue-100 text-xs font-semibold whitespace-nowrap shrink-0"
+          >
             CSV
           </button>
         </div>
@@ -1653,10 +1796,40 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="font-semibold text-amber-200">{selectedIds.length} baris KPM diceklis</div>
           <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={() => { setBulkScope("SELECTED"); setBulkModalOpen(true); }} className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold">Edit Terpilih</button>
-            <button type="button" onClick={() => { setFormatScope("SELECTED"); setFormatModalOpen(true); }} className="px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold">Format Terpilih</button>
-            <button type="button" onClick={handleDeleteSelected} className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-semibold">Hapus ({selectedIds.length})</button>
-            <button type="button" onClick={() => setSelectedIds([])} className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200">Batal</button>
+            <button
+              type="button"
+              onClick={() => {
+                setBulkScope("SELECTED");
+                setBulkModalOpen(true);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold"
+            >
+              Edit Terpilih
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setFormatScope("SELECTED");
+                setFormatModalOpen(true);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold"
+            >
+              Format Terpilih
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteSelected}
+              className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-semibold"
+            >
+              Hapus ({selectedIds.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200"
+            >
+              Batal
+            </button>
           </div>
         </div>
       )}
@@ -1664,34 +1837,113 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
       {isCrudUnlocked && showColsPanel && (
         <div className="glass-blue p-4 rounded-2xl space-y-3 border border-cyan-400/20">
           <form onSubmit={addColumnToSystem} className="flex flex-col sm:flex-row gap-2">
-            <input required value={newColName} onChange={(e) => setNewColName(e.target.value)} placeholder="Tambah header baru..." className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white" />
-            <button type="submit" className="btn-orange-gloss px-4 py-2 rounded-xl text-xs font-semibold text-white shrink-0">+ Tambah Header</button>
+            <input
+              required
+              value={newColName}
+              onChange={(e) => setNewColName(e.target.value)}
+              placeholder="Tambah header baru..."
+              className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white"
+            />
+            <button
+              type="submit"
+              className="btn-orange-gloss px-4 py-2 rounded-xl text-xs font-semibold text-white shrink-0"
+            >
+              + Tambah Header
+            </button>
           </form>
           <form onSubmit={handleRenameColumn} className="flex flex-col sm:flex-row gap-2">
-            <select value={renameTarget} onChange={(e) => { setRenameTarget(e.target.value); setRenameValue(e.target.value); }} className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-xs text-white">
-              {columns.map((c) => <option key={c} value={c}>Edit Header: {c}</option>)}
+            <select
+              value={renameTarget}
+              onChange={(e) => {
+                setRenameTarget(e.target.value);
+                setRenameValue(e.target.value);
+              }}
+              className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-xs text-white"
+            >
+              {columns.map((c) => (
+                <option key={c} value={c}>
+                  Edit Header: {c}
+                </option>
+              ))}
             </select>
-            <input value={renameValue} onChange={(e) => setRenameValue(e.target.value)} placeholder="Nama header baru..." className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white" />
-            <button type="submit" className="px-4 py-2 rounded-xl bg-blue-600 text-xs font-semibold text-white shrink-0">Simpan Edit</button>
+            <input
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              placeholder="Nama header baru..."
+              className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white"
+            />
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl bg-blue-600 text-xs font-semibold text-white shrink-0"
+            >
+              Simpan Edit
+            </button>
           </form>
           <div className="flex flex-wrap gap-1.5">
             {columns.map((c, idx) => {
               const isFrozen = frozenSet.has(c);
               const isHidden = hiddenHeadersSet.has(c);
               return (
-                <span key={c} className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] ${isHidden ? "bg-slate-900/60 border-slate-600/40 text-slate-400 line-through" : isFrozen ? "bg-amber-500/20 border-amber-400/50 text-amber-100" : "bg-slate-950/80 border-white/10 text-blue-100"}`}>
+                <span
+                  key={c}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] ${
+                    isHidden
+                      ? "bg-slate-900/60 border-slate-600/40 text-slate-400 line-through"
+                      : isFrozen
+                      ? "bg-amber-500/20 border-amber-400/50 text-amber-100"
+                      : "bg-slate-950/80 border-white/10 text-blue-100"
+                  }`}
+                >
                   <span className="text-orange-300 font-semibold no-underline">{idx + 1}.</span>
                   <span>{c}</span>
-                  <button type="button" onClick={() => toggleFreezeColumn(c)} className={isFrozen ? "text-amber-300" : "text-slate-400 hover:text-amber-300"}>{isFrozen ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}</button>
-                  <button type="button" onClick={() => toggleHideColumn(c)} className={isHidden ? "text-sky-300" : "text-slate-400 hover:text-sky-300"}>{isHidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}</button>
-                  <button type="button" disabled={idx === 0} onClick={() => moveColumnOrder(c, -1)} className="disabled:opacity-30"><ChevronLeft className="w-3.5 h-3.5" /></button>
-                  <button type="button" disabled={idx === columns.length - 1} onClick={() => moveColumnOrder(c, 1)} className="disabled:opacity-30"><ChevronRight className="w-3.5 h-3.5" /></button>
-                  <button type="button" onClick={() => handleDeleteHeader(c)} className="text-red-300 hover:text-red-200"><X className="w-3 h-3" /></button>
+                  <button
+                    type="button"
+                    onClick={() => toggleFreezeColumn(c)}
+                    className={isFrozen ? "text-amber-300" : "text-slate-400 hover:text-amber-300"}
+                  >
+                    {isFrozen ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleHideColumn(c)}
+                    className={isHidden ? "text-sky-300" : "text-slate-400 hover:text-sky-300"}
+                  >
+                    {isHidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() => moveColumnOrder(c, -1)}
+                    className="disabled:opacity-30"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === columns.length - 1}
+                    onClick={() => moveColumnOrder(c, 1)}
+                    className="disabled:opacity-30"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteHeader(c)}
+                    className="text-red-300 hover:text-red-200"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
                 </span>
               );
             })}
             {hiddenHeaders.length > 0 && (
-              <button type="button" onClick={resetColumnOrder} className="px-2.5 py-1 rounded-lg bg-slate-900 border border-white/15 text-[11px]">Reset Urutan</button>
+              <button
+                type="button"
+                onClick={resetColumnOrder}
+                className="px-2.5 py-1 rounded-lg bg-slate-900 border border-white/15 text-[11px]"
+              >
+                Reset Urutan
+              </button>
             )}
           </div>
         </div>
@@ -1708,14 +1960,26 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
             className="w-full pl-10 pr-10 py-3 rounded-xl bg-slate-950/80 border border-cyan-400/30 text-xs sm:text-sm text-white focus:outline-none focus:border-cyan-400"
           />
           {search && (
-            <button type="button" onClick={() => setSearch("")} className="absolute right-3 top-1/2 -translate-y-1/2 text-blue-200/70 hover:text-white">
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-blue-200/70 hover:text-white"
+            >
               <X className="w-4 h-4" />
             </button>
           )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
-          <select value={`${sortBy}:${sortDir}`} onChange={(e) => { const [by, dir] = e.target.value.split(":"); setSortBy(by); setSortDir(dir || "asc"); }} className="w-full min-w-0 px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white">
+          <select
+            value={`${sortBy}:${sortDir}`}
+            onChange={(e) => {
+              const [by, dir] = e.target.value.split(":");
+              setSortBy(by);
+              setSortDir(dir || "asc");
+            }}
+            className="w-full min-w-0 px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
+          >
             <option value="DEFAULT:asc">Sort: Urutan Asli</option>
             <option value="KECAMATAN:asc">Sort: Kecamatan + Nama (A → Z)</option>
             <option value="KECAMATAN:desc">Sort: Kecamatan + Nama (Z → A)</option>
@@ -1725,27 +1989,72 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
             <option value="DATE:asc">Sort: Tanggal Terlama</option>
             <option value="DESA/KELURAHAN:asc">Sort: Desa/Kelurahan (A → Z)</option>
           </select>
-          <select value={filterKab} onChange={(e) => setFilterKab(e.target.value)} className="w-full min-w-0 px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white">
-            {kabOptions.map((k) => <option key={k} value={k}>{k === "SEMUA" ? "Semua Kabupaten" : k}</option>)}
+          <select
+            value={filterKab}
+            onChange={(e) => setFilterKab(e.target.value)}
+            className="w-full min-w-0 px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
+          >
+            {kabOptions.map((k) => (
+              <option key={k} value={k}>
+                {k === "SEMUA" ? "Semua Kabupaten" : k}
+              </option>
+            ))}
           </select>
-          <select value={filterKec} onChange={(e) => setFilterKec(e.target.value)} className="w-full min-w-0 px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white">
-            {kecOptions.map((k) => <option key={k} value={k}>{k === "SEMUA" ? "Semua Kecamatan" : k}</option>)}
+          <select
+            value={filterKec}
+            onChange={(e) => setFilterKec(e.target.value)}
+            className="w-full min-w-0 px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
+          >
+            {kecOptions.map((k) => (
+              <option key={k} value={k}>
+                {k === "SEMUA" ? "Semua Kecamatan" : k}
+              </option>
+            ))}
           </select>
-          <select value={filterDesa} onChange={(e) => setFilterDesa(e.target.value)} className="w-full min-w-0 px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white">
-            {desaOptions.map((d) => <option key={d} value={d}>{d === "SEMUA" ? "Semua Desa/Kelurahan" : d}</option>)}
+          <select
+            value={filterDesa}
+            onChange={(e) => setFilterDesa(e.target.value)}
+            className="w-full min-w-0 px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
+          >
+            {desaOptions.map((d) => (
+              <option key={d} value={d}>
+                {d === "SEMUA" ? "Semua Desa/Kelurahan" : d}
+              </option>
+            ))}
           </select>
           <div className="flex items-center gap-1 bg-[#0B2246] border border-cyan-400/25 rounded-xl p-1">
             {PAGE_SIZE_OPTIONS.map((opt) => (
-              <button key={String(opt)} type="button" onClick={() => { setPageSize(opt); safeSetStorage("ebukbes_kpm_pagesize", String(opt)); publishViewSettingsToFirebase({ pageSize: opt }); }} className={`flex-1 px-2 py-1 rounded-lg text-[11px] font-bold ${pageSize === opt ? "bg-cyan-400 text-slate-950" : "text-blue-200 hover:bg-white/10"}`}>
+              <button
+                key={String(opt)}
+                type="button"
+                onClick={() => {
+                  setPageSize(opt);
+                  safeSetStorage("ebukbes_kpm_pagesize", String(opt));
+                  publishViewSettingsToFirebase({ pageSize: opt });
+                }}
+                className={`flex-1 px-2 py-1 rounded-lg text-[11px] font-bold ${
+                  pageSize === opt
+                    ? "bg-cyan-400 text-slate-950"
+                    : "text-blue-200 hover:bg-white/10"
+                }`}
+              >
                 {opt === "ALL" ? "Semua" : opt}
               </button>
             ))}
           </div>
         </div>
 
-        {(search || sortBy !== "DEFAULT" || filterKab !== "SEMUA" || filterKec !== "SEMUA" || filterDesa !== "SEMUA") && (
+        {(search ||
+          sortBy !== "DEFAULT" ||
+          filterKab !== "SEMUA" ||
+          filterKec !== "SEMUA" ||
+          filterDesa !== "SEMUA") && (
           <div className="flex justify-end">
-            <button type="button" onClick={resetFilters} className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-xs text-slate-200 inline-flex items-center gap-1">
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-xs text-slate-200 inline-flex items-center gap-1"
+            >
               <RotateCcw className="w-3.5 h-3.5" /> Reset Filter
             </button>
           </div>
@@ -1759,11 +2068,27 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
             <thead className="bg-[#0A244D] text-orange-200 uppercase text-[10px] tracking-wider">
               <tr>
                 {isCrudUnlocked && (
-                  <th style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }} className="p-2.5 border-b border-r border-blue-300/15 sticky z-30 bg-[#0A244D]">
-                    <button type="button" onClick={toggleSelectAllFiltered}>{allFilteredSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}</button>
+                  <th
+                    style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
+                    className="p-2.5 border-b border-r border-blue-300/15 sticky z-30 bg-[#0A244D]"
+                  >
+                    <button type="button" onClick={toggleSelectAllFiltered}>
+                      {allFilteredSelected ? (
+                        <CheckSquare className="w-4 h-4" />
+                      ) : (
+                        <Square className="w-4 h-4" />
+                      )}
+                    </button>
                   </th>
                 )}
-                <th style={{ width: NO_COL_WIDTH, minWidth: NO_COL_WIDTH, left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0 }} className="p-2.5 border-b border-r border-blue-300/15 sticky z-30 bg-[#0A244D]">
+                <th
+                  style={{
+                    width: NO_COL_WIDTH,
+                    minWidth: NO_COL_WIDTH,
+                    left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0,
+                  }}
+                  className="p-2.5 border-b border-r border-blue-300/15 sticky z-30 bg-[#0A244D]"
+                >
                   NO
                 </th>
                 {effectiveDisplayColumns.map((col) => {
@@ -1778,23 +2103,89 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                       onDragStart={() => setDragCol(col)}
                       onDragOver={(e) => e.preventDefault()}
                       onDrop={() => handleDropColumn(col)}
-                      style={{ width: colW, minWidth: colW, ...(isFrozen ? { left: effectiveFrozenLeftMap[col] } : {}) }}
-                      className={`p-2.5 border-b border-blue-300/20 whitespace-nowrap group ${isFrozen ? "sticky z-30 bg-[#0F2F63] border-r border-amber-400/45 shadow-[2px_0_8px_rgba(2,6,23,0.55)]" : "bg-[#0A244D]"}`}
+                      style={{
+                        width: colW,
+                        minWidth: colW,
+                        ...(isFrozen ? { left: effectiveFrozenLeftMap[col] } : {}),
+                      }}
+                      className={`p-2.5 border-b border-blue-300/20 whitespace-nowrap group ${
+                        isFrozen
+                          ? "sticky z-30 bg-[#0F2F63] border-r border-amber-400/45 shadow-[2px_0_8px_rgba(2,6,23,0.55)]"
+                          : "bg-[#0A244D]"
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-1.5">
-                        <button type="button" onClick={() => handleHeaderSort(col)} className="inline-flex items-center gap-1 hover:text-white truncate">
+                        <button
+                          type="button"
+                          onClick={() => handleHeaderSort(col)}
+                          className="inline-flex items-center gap-1 hover:text-white truncate"
+                        >
                           <span>{col}</span>
-                          {isSorted ? (sortDir === "asc" ? <ArrowUp className="w-3 h-3 text-amber-300 shrink-0" /> : <ArrowDown className="w-3 h-3 text-amber-300 shrink-0" />) : <ArrowUpDown className="w-3 h-3 opacity-50 group-hover:opacity-100 shrink-0" />}
+                          {isSorted ? (
+                            sortDir === "asc" ? (
+                              <ArrowUp className="w-3 h-3 text-amber-300 shrink-0" />
+                            ) : (
+                              <ArrowDown className="w-3 h-3 text-amber-300 shrink-0" />
+                            )
+                          ) : (
+                            <ArrowUpDown className="w-3 h-3 opacity-50 group-hover:opacity-100 shrink-0" />
+                          )}
                         </button>
                         <div className="inline-flex items-center gap-0.5 shrink-0">
-                          <button type="button" onClick={() => toggleFreezeColumn(col)} className={isFrozen ? "text-amber-300" : "opacity-65 hover:opacity-100 text-blue-200"}>{isFrozen ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}</button>
+                          <button
+                            type="button"
+                            onClick={() => toggleFreezeColumn(col)}
+                            className={
+                              isFrozen
+                                ? "text-amber-300"
+                                : "opacity-65 hover:opacity-100 text-blue-200"
+                            }
+                          >
+                            {isFrozen ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
+                          </button>
                           {isCrudUnlocked && (
                             <>
-                              <button type="button" onClick={() => toggleHideColumn(col)} className="opacity-50 hover:opacity-100 text-sky-200"><EyeOff className="w-3 h-3" /></button>
-                              <button type="button" disabled={origIdx === 0} onClick={() => moveColumnOrder(col, -1)} className="opacity-60 disabled:opacity-20"><ChevronLeft className="w-3 h-3" /></button>
-                              <button type="button" disabled={origIdx === columns.length - 1} onClick={() => moveColumnOrder(col, 1)} className="opacity-60 disabled:opacity-20"><ChevronRight className="w-3 h-3" /></button>
-                              <button type="button" onClick={() => { setRenameTarget(col); setRenameValue(col); setShowColsPanel(true); }} className="opacity-60 hover:opacity-100"><Pencil className="w-2.5 h-2.5" /></button>
-                              <button type="button" onClick={() => handleDeleteHeader(col)} className="opacity-60 hover:opacity-100 text-rose-300"><X className="w-3 h-3" /></button>
+                              <button
+                                type="button"
+                                onClick={() => toggleHideColumn(col)}
+                                className="opacity-50 hover:opacity-100 text-sky-200"
+                              >
+                                <EyeOff className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={origIdx === 0}
+                                onClick={() => moveColumnOrder(col, -1)}
+                                className="opacity-60 disabled:opacity-20"
+                              >
+                                <ChevronLeft className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={origIdx === columns.length - 1}
+                                onClick={() => moveColumnOrder(col, 1)}
+                                className="opacity-60 disabled:opacity-20"
+                              >
+                                <ChevronRight className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenameTarget(col);
+                                  setRenameValue(col);
+                                  setShowColsPanel(true);
+                                }}
+                                className="opacity-60 hover:opacity-100"
+                              >
+                                <Pencil className="w-2.5 h-2.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteHeader(col)}
+                                className="opacity-60 hover:opacity-100 text-rose-300"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
                             </>
                           )}
                         </div>
@@ -1803,7 +2194,13 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                   );
                 })}
                 {isCrudUnlocked && (
-                  <th className={`p-2.5 border-b border-l border-blue-300/20 bg-[#0A244D] ${isCompactViewport ? "" : "sticky right-0 z-30"}`}>AKSI</th>
+                  <th
+                    className={`p-2.5 border-b border-l border-blue-300/20 bg-[#0A244D] ${
+                      isCompactViewport ? "" : "sticky right-0 z-30"
+                    }`}
+                  >
+                    AKSI
+                  </th>
                 )}
               </tr>
             </thead>
@@ -1814,18 +2211,40 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 const stickyFrozenBg = checked ? "bg-[#2C2A18]" : "bg-[#0C254F]";
 
                 return (
-                  <tr key={row.id} className={`transition ${checked ? "bg-amber-500/15" : "hover:bg-blue-500/15"}`}>
+                  <tr
+                    key={row.id}
+                    className={`transition ${checked ? "bg-amber-500/15" : "hover:bg-blue-500/15"}`}
+                  >
                     {isCrudUnlocked && (
-                      <td style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }} className={`p-2.5 sticky z-20 border-r border-blue-300/10 ${rowBg}`}>
-                        <button type="button" onClick={() => toggleSelectRow(row.id)}>{checked ? <CheckSquare className="w-4 h-4 text-amber-300" /> : <Square className="w-4 h-4 text-blue-200" />}</button>
+                      <td
+                        style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
+                        className={`p-2.5 sticky z-20 border-r border-blue-300/10 ${rowBg}`}
+                      >
+                        <button type="button" onClick={() => toggleSelectRow(row.id)}>
+                          {checked ? (
+                            <CheckSquare className="w-4 h-4 text-amber-300" />
+                          ) : (
+                            <Square className="w-4 h-4 text-blue-200" />
+                          )}
+                        </button>
                       </td>
                     )}
-                    <td style={{ width: NO_COL_WIDTH, minWidth: NO_COL_WIDTH, left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0 }} className={`p-2.5 sticky z-20 border-r border-blue-300/10 text-blue-200/70 ${rowBg}`}>
+                    <td
+                      style={{
+                        width: NO_COL_WIDTH,
+                        minWidth: NO_COL_WIDTH,
+                        left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0,
+                      }}
+                      className={`p-2.5 sticky z-20 border-r border-blue-300/10 text-blue-200/70 ${rowBg}`}
+                    >
                       {pageStartIdx + idx + 1}
                     </td>
                     {effectiveDisplayColumns.map((col) => {
                       const autoVal = computeAutoFormulaValue(row, col, getKpmCellValue);
-                      const rawVal = autoVal !== null && autoVal !== "" ? autoVal : getKpmCellValue(row, col);
+                      const rawVal =
+                        autoVal !== null && autoVal !== ""
+                          ? autoVal
+                          : getKpmCellValue(row, col);
                       const cfg = fieldConfigs[col] || {};
                       const displayVal =
                         rawVal === ""
@@ -1837,7 +2256,8 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                           : String(rawVal);
 
                       const isGraduasiCol = col === "KET GRADUASI" || col === "KET. GRADUASI";
-                      const isGraduasiRedCell = isGraduasiCol && isGraduasiTextEligible(displayVal);
+                      const isGraduasiRedCell =
+                        isGraduasiCol && isGraduasiTextEligible(displayVal);
                       const isFrozen = frozenSet.has(col);
                       const colW = getResponsiveColWidth(col);
                       const isEditableName = col === "NAMA" || col === "NAMA KEPALA KELUARGA";
@@ -1851,17 +2271,27 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                       return (
                         <td
                           key={col}
-                          style={{ width: colW, minWidth: colW, ...(isFrozen ? { left: effectiveFrozenLeftMap[col] } : {}) }}
+                          style={{
+                            width: colW,
+                            minWidth: colW,
+                            ...(isFrozen ? { left: effectiveFrozenLeftMap[col] } : {}),
+                          }}
                           className={`p-2.5 whitespace-nowrap ${
                             isFrozen
                               ? `sticky z-20 border-r shadow-[2px_0_8px_rgba(2,6,23,0.5)] ${
-                                  isGraduasiRedCell ? "border-red-300/70 bg-red-600" : `border-amber-400/35 ${stickyFrozenBg}`
+                                  isGraduasiRedCell
+                                    ? "border-red-300/70 bg-red-600"
+                                    : `border-amber-400/35 ${stickyFrozenBg}`
                                 }`
                               : ""
                           } ${cellColorClass}`}
                         >
                           {isEditableName ? (
-                            <button type="button" onClick={() => openEdit(row)} className="text-left font-semibold underline underline-offset-4 hover:text-amber-300 text-white">
+                            <button
+                              type="button"
+                              onClick={() => openEdit(row)}
+                              className="text-left font-semibold underline underline-offset-4 hover:text-amber-300 text-white"
+                            >
                               {displayVal}
                             </button>
                           ) : (
@@ -1871,10 +2301,26 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                       );
                     })}
                     {isCrudUnlocked && (
-                      <td className={`p-2.5 border-l border-blue-300/15 whitespace-nowrap ${rowBg} ${isCompactViewport ? "" : "sticky right-0 z-20"}`}>
+                      <td
+                        className={`p-2.5 border-l border-blue-300/15 whitespace-nowrap ${rowBg} ${
+                          isCompactViewport ? "" : "sticky right-0 z-20"
+                        }`}
+                      >
                         <div className="flex items-center gap-1.5">
-                          <button type="button" onClick={() => openEdit(row)} className="p-1.5 rounded-lg bg-blue-500/30 hover:bg-blue-500/50 text-blue-100"><Pencil className="w-3.5 h-3.5" /></button>
-                          <button type="button" onClick={() => deleteRecord(row.id)} className="p-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/35 text-orange-300"><Trash2 className="w-3.5 h-3.5" /></button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(row)}
+                            className="p-1.5 rounded-lg bg-blue-500/30 hover:bg-blue-500/50 text-blue-100"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteRecord(row.id)}
+                            className="p-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/35 text-orange-300"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </td>
                     )}
@@ -1882,10 +2328,25 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 );
               })}
               {loadingDb && paginatedRows.length === 0 && (
-                <tr><td colSpan={effectiveDisplayColumns.length + (isCrudUnlocked ? 3 : 1)} className="p-6 text-center text-cyan-300">Memuat data KPM dari Firebase...</td></tr>
+                <tr>
+                  <td
+                    colSpan={effectiveDisplayColumns.length + (isCrudUnlocked ? 3 : 1)}
+                    className="p-6 text-center text-cyan-300"
+                  >
+                    Memuat data KPM dari Firebase...
+                  </td>
+                </tr>
               )}
               {!loadingDb && paginatedRows.length === 0 && (
-                <tr><td colSpan={effectiveDisplayColumns.length + (isCrudUnlocked ? 3 : 1)} className="p-6 text-center text-blue-200/70">Belum ada data KPM. Buka Mode Admin (<b>{CRUD_UNLOCK_CODE}</b>) lalu klik <b>Upload Excel</b> atau <b>Tambah KPM</b>.</td></tr>
+                <tr>
+                  <td
+                    colSpan={effectiveDisplayColumns.length + (isCrudUnlocked ? 3 : 1)}
+                    className="p-6 text-center text-blue-200/70"
+                  >
+                    Belum ada data KPM. Buka Mode Admin (<b>{CRUD_UNLOCK_CODE}</b>) lalu klik{" "}
+                    <b>Upload Excel</b> atau <b>Tambah KPM</b>.
+                  </td>
+                </tr>
               )}
             </tbody>
           </table>
@@ -1893,13 +2354,39 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
 
         <div className="px-4 py-2.5 bg-[#071936] border-t border-cyan-400/20 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-200">
           <div>
-            Menampilkan <b className="text-white">{filtered.length === 0 ? 0 : `${pageStartIdx + 1}–${pageSize === "ALL" ? filtered.length : Math.min(filtered.length, pageStartIdx + pageSize)}`}</b> dari <b className="text-cyan-300">{filtered.length}</b> data
+            Menampilkan{" "}
+            <b className="text-white">
+              {filtered.length === 0
+                ? 0
+                : `${pageStartIdx + 1}–${
+                    pageSize === "ALL"
+                      ? filtered.length
+                      : Math.min(filtered.length, pageStartIdx + pageSize)
+                  }`}
+            </b>{" "}
+            dari <b className="text-cyan-300">{filtered.length}</b> data
           </div>
           {pageSize !== "ALL" && totalPages > 1 && (
             <div className="flex items-center gap-1.5">
-              <button type="button" disabled={currentPage <= 1} onClick={() => setCurrentPage((p) => Math.max(1, p - 1))} className="px-2.5 py-1 rounded-lg bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1"><ChevronLeft className="w-3.5 h-3.5" /> Prev</button>
-              <span className="px-2 font-semibold text-white tabular-nums">{currentPage} / {totalPages}</span>
-              <button type="button" disabled={currentPage >= totalPages} onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))} className="px-2.5 py-1 rounded-lg bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1">Next <ChevronRight className="w-3.5 h-3.5" /></button>
+              <button
+                type="button"
+                disabled={currentPage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" /> Prev
+              </button>
+              <span className="px-2 font-semibold text-white tabular-nums">
+                {currentPage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={currentPage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1"
+              >
+                Next <ChevronRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
         </div>
@@ -1910,22 +2397,51 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
         <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="glass-blue w-full max-w-4xl max-h-[88vh] overflow-y-auto rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-base font-bold text-white">{editingId ? "Edit / Lengkapi Data KPM" : "Tambah Data KPM"}</h3>
+              <h3 className="text-base font-bold text-white">
+                {editingId ? "Edit / Lengkapi Data KPM" : "Tambah Data KPM"}
+              </h3>
               <div className="flex items-center gap-2">
-                <button type="button" onClick={() => openFieldConfigFor(configTargetCol || effectiveDisplayColumns[0] || "STATUS")} className="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-semibold inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    openFieldConfigFor(configTargetCol || effectiveDisplayColumns[0] || "STATUS")
+                  }
+                  className="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-semibold inline-flex items-center gap-1.5"
+                >
                   <SlidersHorizontal className="w-3.5 h-3.5" /> Atur Field
                 </button>
-                <button type="button" onClick={() => setModalOpen(false)} className="text-blue-200 hover:text-white"><X className="w-5 h-5" /></button>
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="text-blue-200 hover:text-white"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
             </div>
 
             {showFieldConfig && (
-              <form onSubmit={handleSaveFieldConfig} className="p-3.5 rounded-2xl bg-slate-950/85 border border-amber-400/35 space-y-3 text-xs">
+              <form
+                onSubmit={handleSaveFieldConfig}
+                className="p-3.5 rounded-2xl bg-slate-950/85 border border-amber-400/35 space-y-3 text-xs"
+              >
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <select value={configTargetCol} onChange={(e) => openFieldConfigFor(e.target.value)} className="px-2.5 py-2 rounded-xl bg-slate-900 border border-white/15 text-white">
-                    {columns.map((c) => <option key={c} value={c}>{c}</option>)}
+                  <select
+                    value={configTargetCol}
+                    onChange={(e) => openFieldConfigFor(e.target.value)}
+                    className="px-2.5 py-2 rounded-xl bg-slate-900 border border-white/15 text-white"
+                  >
+                    {columns.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
                   </select>
-                  <select value={configType} onChange={(e) => setConfigType(e.target.value)} className="px-2.5 py-2 rounded-xl bg-slate-900 border border-white/15 text-white">
+                  <select
+                    value={configType}
+                    onChange={(e) => setConfigType(e.target.value)}
+                    className="px-2.5 py-2 rounded-xl bg-slate-900 border border-white/15 text-white"
+                  >
                     <option value="text">Teks</option>
                     <option value="date">Tanggal</option>
                     <option value="currency">Rupiah (Rp)</option>
@@ -1936,26 +2452,65 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     <option value="textarea">Catatan</option>
                   </select>
                   <label className="inline-flex items-center gap-2 text-blue-100">
-                    <input type="checkbox" disabled={configType !== "select" && configType !== "checkbox"} checked={(configType === "select" || configType === "checkbox") && configStrictSelect} onChange={(e) => setConfigStrictSelect(e.target.checked)} />
+                    <input
+                      type="checkbox"
+                      disabled={configType !== "select" && configType !== "checkbox"}
+                      checked={
+                        (configType === "select" || configType === "checkbox") && configStrictSelect
+                      }
+                      onChange={(e) => setConfigStrictSelect(e.target.checked)}
+                    />
                     Kunci pilihan
                   </label>
                 </div>
                 {(configType === "select" || configType === "checkbox") && (
-                  <input value={configOptionsText} onChange={(e) => setConfigOptionsText(e.target.value)} placeholder="Opsi (pisahkan koma)" className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/15 text-white" />
+                  <input
+                    value={configOptionsText}
+                    onChange={(e) => setConfigOptionsText(e.target.value)}
+                    placeholder="Opsi (pisahkan koma)"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/15 text-white"
+                  />
                 )}
                 <div className="flex justify-end gap-2">
-                  <button type="button" onClick={() => setShowFieldConfig(false)} className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200">Tutup</button>
-                  <button type="submit" className="px-3.5 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold">Simpan Aturan</button>
+                  <button
+                    type="button"
+                    onClick={() => setShowFieldConfig(false)}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200"
+                  >
+                    Tutup
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-3.5 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold"
+                  >
+                    Simpan Aturan
+                  </button>
                 </div>
               </form>
             )}
 
-            <form onSubmit={saveRecord} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <form
+              onSubmit={saveRecord}
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
+            >
               {effectiveDisplayColumns.map((col) => {
                 const cfg = fieldConfigs[col] || {};
                 const hasPreset = Array.isArray(DROPDOWN_PRESETS[col]);
-                const fieldType = cfg.type || (col === "KOMPONEN" ? "checkbox" : hasPreset ? "select" : "text");
-                const baseOpts = Array.isArray(cfg.options) ? cfg.options : col === "KOMPONEN" ? ["LANSIA", "DISABILITAS", "BALITA", "IBU HAMIL", "ANAK SD", "ANAK SMP", "ANAK SMA"] : DROPDOWN_PRESETS[col] || [];
+                const fieldType =
+                  cfg.type || (col === "KOMPONEN" ? "checkbox" : hasPreset ? "select" : "text");
+                const baseOpts = Array.isArray(cfg.options)
+                  ? cfg.options
+                  : col === "KOMPONEN"
+                  ? [
+                      "LANSIA",
+                      "DISABILITAS",
+                      "BALITA",
+                      "IBU HAMIL",
+                      "ANAK SD",
+                      "ANAK SMP",
+                      "ANAK SMA",
+                    ]
+                  : DROPDOWN_PRESETS[col] || [];
                 const options = Array.from(new Set(baseOpts));
                 const currentVal = formData[col] ?? "";
                 const isCustomMode = Boolean(customSelectFields[col]);
@@ -1966,7 +2521,13 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     <div className="flex items-center justify-between gap-1">
                       <label className="text-[10px] font-semibold text-orange-200">{col}</label>
                       {(fieldType === "select" || fieldType === "checkbox") && (
-                        <button type="button" onClick={() => setCustomSelectFields((p) => ({ ...p, [col]: !p[col] }))} className="text-[10px] text-sky-300 hover:underline">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCustomSelectFields((p) => ({ ...p, [col]: !p[col] }))
+                          }
+                          className="text-[10px] text-sky-300 hover:underline"
+                        >
                           {isCustomMode ? "Pilihan" : "Manual"}
                         </button>
                       )}
@@ -1978,35 +2539,122 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                           const count = getChecklistItemCount(checkedChecklist, opt);
                           const active = count > 0;
                           return (
-                            <div key={opt} className={`px-2 py-1 rounded-lg text-[11px] border inline-flex items-center gap-1 ${active ? "bg-emerald-500/25 border-emerald-400/60 text-emerald-100 font-semibold" : "bg-slate-900 border-white/10 text-blue-200"}`}>
-                              <button type="button" onClick={() => setFormData({ ...formData, [col]: setChecklistItemCount(checkedChecklist, opt, active ? 0 : 1).join(", ") })} className="inline-flex items-center gap-1">
-                                {active ? <CheckSquare className="w-3.5 h-3.5 text-emerald-300" /> : <Square className="w-3.5 h-3.5 text-slate-400" />}
+                            <div
+                              key={opt}
+                              className={`px-2 py-1 rounded-lg text-[11px] border inline-flex items-center gap-1 ${
+                                active
+                                  ? "bg-emerald-500/25 border-emerald-400/60 text-emerald-100 font-semibold"
+                                  : "bg-slate-900 border-white/10 text-blue-200"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setFormData({
+                                    ...formData,
+                                    [col]: setChecklistItemCount(
+                                      checkedChecklist,
+                                      opt,
+                                      active ? 0 : 1
+                                    ).join(", "),
+                                  })
+                                }
+                                className="inline-flex items-center gap-1"
+                              >
+                                {active ? (
+                                  <CheckSquare className="w-3.5 h-3.5 text-emerald-300" />
+                                ) : (
+                                  <Square className="w-3.5 h-3.5 text-slate-400" />
+                                )}
                                 <span>{count > 1 ? `${count} ${opt}` : opt}</span>
                               </button>
-                              <button type="button" onClick={() => setFormData({ ...formData, [col]: setChecklistItemCount(checkedChecklist, opt, count + 1).join(", ") })} className="px-1 rounded bg-emerald-400/25 font-bold">+</button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setFormData({
+                                    ...formData,
+                                    [col]: setChecklistItemCount(
+                                      checkedChecklist,
+                                      opt,
+                                      count + 1
+                                    ).join(", "),
+                                  })
+                                }
+                                className="px-1 rounded bg-emerald-400/25 font-bold"
+                              >
+                                +
+                              </button>
                               {active && (
-                                <button type="button" onClick={() => setFormData({ ...formData, [col]: setChecklistItemCount(checkedChecklist, opt, count - 1).join(", ") })} className="px-1 rounded bg-rose-500/25 font-bold">-</button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setFormData({
+                                      ...formData,
+                                      [col]: setChecklistItemCount(
+                                        checkedChecklist,
+                                        opt,
+                                        count - 1
+                                      ).join(", "),
+                                    })
+                                  }
+                                  className="px-1 rounded bg-rose-500/25 font-bold"
+                                >
+                                  -
+                                </button>
                               )}
                             </div>
                           );
                         })}
                       </div>
                     ) : fieldType === "select" && !isCustomMode ? (
-                      <select value={currentVal} onChange={(e) => setFormData({ ...formData, [col]: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-950/85 border border-blue-300/25 text-xs text-white">
+                      <select
+                        value={currentVal}
+                        onChange={(e) => setFormData({ ...formData, [col]: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950/85 border border-blue-300/25 text-xs text-white"
+                      >
                         <option value="">-- Pilih {col} --</option>
-                        {options.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+                        {options.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
                       </select>
                     ) : fieldType === "textarea" ? (
-                      <textarea rows={2} value={currentVal} onChange={(e) => setFormData({ ...formData, [col]: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white" />
+                      <textarea
+                        rows={2}
+                        value={currentVal}
+                        onChange={(e) => setFormData({ ...formData, [col]: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white"
+                      />
                     ) : (
-                      <input type={fieldType === "date" || fieldType === "number" || fieldType === "tel" ? fieldType : "text"} value={currentVal} onChange={(e) => setFormData({ ...formData, [col]: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white" />
+                      <input
+                        type={
+                          fieldType === "date" || fieldType === "number" || fieldType === "tel"
+                            ? fieldType
+                            : "text"
+                        }
+                        value={currentVal}
+                        onChange={(e) => setFormData({ ...formData, [col]: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-blue-300/25 text-xs text-white"
+                      />
                     )}
                   </div>
                 );
               })}
               <div className="sm:col-span-2 lg:col-span-3 flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 rounded-xl bg-slate-800 text-xs text-slate-200">Batal</button>
-                <button type="submit" className="btn-orange-gloss px-5 py-2 rounded-xl text-xs font-semibold text-white">Simpan Data</button>
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-xs text-slate-200"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="btn-orange-gloss px-5 py-2 rounded-xl text-xs font-semibold text-white"
+                >
+                  Simpan Data
+                </button>
               </div>
             </form>
           </div>
@@ -2019,19 +2667,41 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           <div className="glass-blue w-full max-w-lg rounded-2xl p-5 space-y-4">
             <div className="flex justify-between items-center">
               <h3 className="text-base font-bold text-white">Edit Massal Kolom KPM</h3>
-              <button type="button" onClick={() => setBulkModalOpen(false)} className="text-blue-200 hover:text-white"><X className="w-5 h-5" /></button>
+              <button
+                type="button"
+                onClick={() => setBulkModalOpen(false)}
+                className="text-blue-200 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
             <form onSubmit={applyBulkEdit} className="space-y-3 text-xs">
-              <select value={bulkScope} onChange={(e) => setBulkScope(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white">
+              <select
+                value={bulkScope}
+                onChange={(e) => setBulkScope(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+              >
                 <option value="SELECTED">Terceklis ({selectedIds.length})</option>
                 <option value="FILTERED">Hasil Filter ({filtered.length})</option>
                 <option value="ALL">Semua ({normalizedKpmList.length})</option>
               </select>
               <div className="grid grid-cols-2 gap-2">
-                <select value={bulkField} onChange={(e) => setBulkField(e.target.value)} className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white">
-                  {columns.map((c) => <option key={c} value={c}>{c}</option>)}
+                <select
+                  value={bulkField}
+                  onChange={(e) => setBulkField(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                >
+                  {columns.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
                 </select>
-                <select value={bulkMode} onChange={(e) => setBulkMode(e.target.value)} className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white">
+                <select
+                  value={bulkMode}
+                  onChange={(e) => setBulkMode(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                >
                   <option value="SET">Timpa / Isi</option>
                   <option value="PREFIX">Awalan</option>
                   <option value="SUFFIX">Akhiran</option>
@@ -2039,11 +2709,36 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                   <option value="CLEAR">Kosongkan</option>
                 </select>
               </div>
-              {bulkMode === "REPLACE" && <input value={bulkReplaceFrom} onChange={(e) => setBulkReplaceFrom(e.target.value)} placeholder="Teks dicari..." className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white" />}
-              {bulkMode !== "CLEAR" && <input value={bulkValue} onChange={(e) => setBulkValue(e.target.value)} placeholder="Nilai baru..." className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white" />}
+              {bulkMode === "REPLACE" && (
+                <input
+                  value={bulkReplaceFrom}
+                  onChange={(e) => setBulkReplaceFrom(e.target.value)}
+                  placeholder="Teks dicari..."
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                />
+              )}
+              {bulkMode !== "CLEAR" && (
+                <input
+                  value={bulkValue}
+                  onChange={(e) => setBulkValue(e.target.value)}
+                  placeholder="Nilai baru..."
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                />
+              )}
               <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setBulkModalOpen(false)} className="px-4 py-2 rounded-xl bg-slate-800 text-slate-200">Batal</button>
-                <button type="submit" className="btn-orange-gloss px-4 py-2 rounded-xl font-semibold text-white">Terapkan</button>
+                <button
+                  type="button"
+                  onClick={() => setBulkModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-200"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="btn-orange-gloss px-4 py-2 rounded-xl font-semibold text-white"
+                >
+                  Terapkan
+                </button>
               </div>
             </form>
           </div>
@@ -2056,16 +2751,30 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
           <div className="glass-blue w-full max-w-xl rounded-2xl p-5 space-y-4">
             <div className="flex justify-between items-center">
               <h3 className="text-base font-bold text-white">Format Keseluruhan Data KPM</h3>
-              <button type="button" onClick={() => setFormatModalOpen(false)} className="text-blue-200 hover:text-white"><X className="w-5 h-5" /></button>
+              <button
+                type="button"
+                onClick={() => setFormatModalOpen(false)}
+                className="text-blue-200 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
             <form onSubmit={applyMassFormat} className="space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <select value={formatScope} onChange={(e) => setFormatScope(e.target.value)} className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white">
+                <select
+                  value={formatScope}
+                  onChange={(e) => setFormatScope(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                >
                   <option value="ALL">Semua ({normalizedKpmList.length})</option>
                   <option value="FILTERED">Hasil Filter ({filtered.length})</option>
                   <option value="SELECTED">Terceklis ({selectedIds.length})</option>
                 </select>
-                <select value={textCaseMode} onChange={(e) => setTextCaseMode(e.target.value)} className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white">
+                <select
+                  value={textCaseMode}
+                  onChange={(e) => setTextCaseMode(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                >
                   <option value="UPPER">HURUF BESAR</option>
                   <option value="TITLE">Title Case</option>
                   <option value="LOWER">huruf kecil</option>
@@ -2073,18 +2782,63 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                 </select>
               </div>
               <div className="flex flex-wrap gap-4">
-                <label className="inline-flex items-center gap-2 text-blue-100"><input type="checkbox" checked={trimSpaces} onChange={(e) => setTrimSpaces(e.target.checked)} /> Rapikan spasi</label>
-                <label className="inline-flex items-center gap-2 text-blue-100"><input type="checkbox" checked={cleanDigitsId} onChange={(e) => setCleanDigitsId(e.target.checked)} /> NIK/KK/Rek angka saja</label>
+                <label className="inline-flex items-center gap-2 text-blue-100">
+                  <input
+                    type="checkbox"
+                    checked={trimSpaces}
+                    onChange={(e) => setTrimSpaces(e.target.checked)}
+                  />{" "}
+                  Rapikan spasi
+                </label>
+                <label className="inline-flex items-center gap-2 text-blue-100">
+                  <input
+                    type="checkbox"
+                    checked={cleanDigitsId}
+                    onChange={(e) => setCleanDigitsId(e.target.checked)}
+                  />{" "}
+                  NIK/KK/Rek angka saja
+                </label>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <input value={presetKab} onChange={(e) => setPresetKab(e.target.value)} placeholder="Samakan Kabupaten" className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white" />
-                <input value={presetKec} onChange={(e) => setPresetKec(e.target.value)} placeholder="Samakan Kecamatan" className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white" />
-                <input value={presetDesa} onChange={(e) => setPresetDesa(e.target.value)} placeholder="Samakan Desa/Kelurahan" className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white" />
-                <input value={presetStatus} onChange={(e) => setPresetStatus(e.target.value)} placeholder="Samakan Status" className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white" />
+                <input
+                  value={presetKab}
+                  onChange={(e) => setPresetKab(e.target.value)}
+                  placeholder="Samakan Kabupaten"
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                />
+                <input
+                  value={presetKec}
+                  onChange={(e) => setPresetKec(e.target.value)}
+                  placeholder="Samakan Kecamatan"
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                />
+                <input
+                  value={presetDesa}
+                  onChange={(e) => setPresetDesa(e.target.value)}
+                  placeholder="Samakan Desa/Kelurahan"
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                />
+                <input
+                  value={presetStatus}
+                  onChange={(e) => setPresetStatus(e.target.value)}
+                  placeholder="Samakan Status"
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-blue-300/25 text-white"
+                />
               </div>
               <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setFormatModalOpen(false)} className="px-4 py-2 rounded-xl bg-slate-800 text-slate-200">Batal</button>
-                <button type="submit" className="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 font-bold">Jalankan Format</button>
+                <button
+                  type="button"
+                  onClick={() => setFormatModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-200"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 font-bold"
+                >
+                  Jalankan Format
+                </button>
               </div>
             </form>
           </div>
