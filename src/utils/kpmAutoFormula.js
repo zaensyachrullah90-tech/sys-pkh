@@ -175,6 +175,31 @@ export function getKpmCellValue(row, col) {
     if (v === undefined || v === null || String(v).trim() === "") continue;
     if (candidates.has(compactKpmKey(k))) return v;
   }
+
+  if (canonicalCol === "DESA/KELURAHAN" && row.desa !== undefined && row.desa !== null) {
+    return row.desa;
+  }
+  return "";
+}
+
+export function getKpmDesaValue(row) {
+  if (!row || typeof row !== "object") return "";
+  const direct = getKpmCellValue(row, "DESA/KELURAHAN");
+  if (String(direct ?? "").trim()) return cleanKpmHeader(direct).toUpperCase();
+
+  for (const [k, v] of Object.entries(row)) {
+    if (v === undefined || v === null) continue;
+    const ck = compactKpmKey(k);
+    if (
+      ck.includes("desa") ||
+      ck.includes("kelurahan") ||
+      ck.includes("kampung") ||
+      k === "desa"
+    ) {
+      const cleaned = cleanKpmHeader(v).toUpperCase();
+      if (cleaned) return cleaned;
+    }
+  }
   return "";
 }
 
@@ -200,6 +225,9 @@ export function normalizeKpmRow(row = {}) {
       out[target] = val;
     }
   }
+
+  const desaResolved = getKpmDesaValue(out);
+  if (desaResolved) out["DESA/KELURAHAN"] = desaResolved;
 
   const namaVal = String(getKpmCellValue(out, "NAMA") || "").trim();
   const kkNamaVal = String(getKpmCellValue(out, "NAMA KEPALA KELUARGA") || "").trim();
@@ -316,7 +344,7 @@ export function buildKpmDedupKey(row, fallbackIdx = 0) {
   const kk = getRowNoKk(row);
   const names = getRowCandidateNames(row);
   const nama = names[0] || "";
-  const desa = normalizePersonName(getKpmCellValue(row, "DESA/KELURAHAN") || "");
+  const desa = normalizePersonName(getKpmDesaValue(row) || "");
 
   if (kk && nama) return `kk_${kk}_${nama.replace(/\s+/g, "_")}`;
   if (kk && desa) return `kk_${kk}_${desa.replace(/\s+/g, "_")}`;
@@ -325,11 +353,6 @@ export function buildKpmDedupKey(row, fallbackIdx = 0) {
   return `row_${fallbackIdx}`;
 }
 
-/**
- * Deteksi baris ganda di dalam dataset aktif:
- * - Prioritas 1: NIK sama persis (jika NIK >= 8 digit)
- * - Prioritas 2: Jika NIK belum ada, cek NO KK + salah satu nama (NAMA / KEPALA KELUARGA / ISTRI / PENGURUS)
- */
 export function detectDuplicateRows(rows = []) {
   const list = Array.isArray(rows) ? rows : [];
   const nikGroups = new Map();
@@ -353,7 +376,6 @@ export function detectDuplicateRows(rows = []) {
 
   const duplicateIds = new Set();
   const duplicateReasons = new Map();
-  const keepIds = new Set();
   const removeDuplicateIds = [];
 
   for (const [nik, group] of nikGroups.entries()) {
@@ -361,8 +383,7 @@ export function detectDuplicateRows(rows = []) {
       group.forEach((item, i) => {
         duplicateIds.add(item.id);
         duplicateReasons.set(item.id, `NIK sama (${nik})`);
-        if (i === 0) keepIds.add(item.id);
-        else removeDuplicateIds.push(item.id);
+        if (i > 0) removeDuplicateIds.push(item.id);
       });
     }
   }
@@ -372,8 +393,7 @@ export function detectDuplicateRows(rows = []) {
       group.forEach((item, i) => {
         duplicateIds.add(item.id);
         duplicateReasons.set(item.id, `NO KK + Nama sama (${kkKey.replace("__", " · ")})`);
-        if (i === 0) keepIds.add(item.id);
-        else removeDuplicateIds.push(item.id);
+        if (i > 0) removeDuplicateIds.push(item.id);
       });
     }
   }
@@ -560,10 +580,8 @@ export function applyAutoFormulasToRow(row, activeColumns = [], getCellValue = g
   return next;
 }
 
-export function isGraduasiRowEligible(row, getCellValue = getKpmCellValue) {
-  const autoKet = computeAutoFormulaValue(row, "KET GRADUASI", getCellValue);
-  const rawKet = String(getCellValue(row, "KET GRADUASI") || "").toUpperCase();
-  const combined = `${String(autoKet || "").toUpperCase()} ${rawKet}`.trim();
+export function isGraduasiTextEligible(text) {
+  const combined = String(text || "").toUpperCase().trim();
   if (!combined) return false;
   if (
     combined.includes("TIDAK BISA DI GRADUASI") ||
@@ -573,18 +591,18 @@ export function isGraduasiRowEligible(row, getCellValue = getKpmCellValue) {
     return false;
   }
   return (
-    combined.includes("BISA DI GRADUASI") ||
     combined.includes("BISA GRADUASI") ||
+    combined.includes("BISA DI GRADUASI") ||
     combined.includes("SIAP GRADUASI")
   );
 }
 
-/**
- * Aturan Upload Excel:
- * 1. Jika NIK ada (>= 8 digit) -> UTAMAKAN NIK DULU. Jika NIK sama persis -> TOLAK DATA MASUK.
- * 2. Jika NIK belum ada -> CEK NO KK + NAMA (kepala keluarga / istri / pengurus). Jika sama persis -> TOLAK DATA MASUK.
- * 3. Jika lolos -> MASUKKAN DATA.
- */
+export function isGraduasiRowEligible(row, getCellValue = getKpmCellValue) {
+  const autoKet = computeAutoFormulaValue(row, "KET GRADUASI", getCellValue);
+  const rawKet = String(getCellValue(row, "KET GRADUASI") || "").toUpperCase();
+  return isGraduasiTextEligible(autoKet) || isGraduasiTextEligible(rawKet);
+}
+
 export function processExcelUploadWithRules(existingRows = [], incomingRows = [], activeColumns = []) {
   const baseRows = (Array.isArray(existingRows) ? existingRows : []).map((r, i) => {
     const norm = normalizeKpmRow(r);
