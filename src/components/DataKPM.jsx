@@ -25,6 +25,7 @@ import {
   computeAutoFormulaValue,
   applyAutoFormulasToRow,
   isGraduasiTextEligible,
+  isGraduasiRowEligible,
   processExcelUploadWithRules,
 } from "../utils/kpmAutoFormula";
 import {
@@ -101,7 +102,7 @@ const PREFERRED_ORDER = [
 const DROPDOWN_PRESETS = {
   DESIL: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
   BANK: ["BRI", "BNI", "MANDIRI", "BTN", "BANK KALSEL", "BSI"],
-  GRADUASI: ["BELUM", "PROSES", "MANDIRI", "SEJAHTERA", "ALAMI"],
+  GRADUASI: ["BELUM", "PROSES", "MANDIRI", "SEJAHTERA", "ALAMI", "PPSE"],
   STATUS: ["AKTIF", "TIDAK AKTIF", "MENINGGAL", "PINDAH", "GRADUASI"],
   "STATUS PERLINSOS": ["AKTIF", "NONAKTIF", "TERVERIFIKASI", "SUSPEND"],
 };
@@ -2240,9 +2241,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                       <td
                         style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
                         className={`p-2.5 sticky z-20 border-r ${
-                          isRowGraduasiMerah
-                            ? "border-red-300/50 text-white"
-                            : "border-blue-300/10"
+                          isRowGraduasiMerah ? "border-red-300/50 text-white" : "border-blue-300/10"
                         } ${rowBg}`}
                       >
                         <button type="button" onClick={() => toggleSelectRow(row.id)}>
@@ -2376,33 +2375,6 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                                 ? "bg-black/25 hover:bg-black/40 text-white"
                                 : "bg-orange-500/20 hover:bg-orange-500/35 text-orange-300"
                             }`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    )}
-                  </tr>
-                );
-              })}
-                    {isCrudUnlocked && (
-                      <td
-                        className={`p-2.5 border-l border-blue-300/15 whitespace-nowrap ${rowBg} ${
-                          isCompactViewport ? "" : "sticky right-0 z-20"
-                        }`}
-                      >
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openEdit(row)}
-                            className="p-1.5 rounded-lg bg-blue-500/30 hover:bg-blue-500/50 text-blue-100"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => deleteRecord(row.id)}
-                            className="p-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/35 text-orange-300"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
