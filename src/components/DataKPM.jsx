@@ -14,6 +14,7 @@ import {
 import {
   computeAutoFormulaValue,
   applyAutoFormulasToRow,
+  formatChecklistDisplay,
 } from "../utils/kpmAutoFormula";
 import {
   Upload,
@@ -343,6 +344,8 @@ function getCellValue(row, col) {
 }
 
 function parseChecklistValues(rawVal) {
+  const formatted = formatChecklistDisplay(rawVal);
+  if (Array.isArray(formatted) && formatted.length > 0) return formatted;
   if (Array.isArray(rawVal)) {
     return Array.from(new Set(rawVal.map((x) => cleanHeaderLabel(x)).filter(Boolean)));
   }
@@ -355,6 +358,57 @@ function parseChecklistValues(rawVal) {
         .map((x) => cleanHeaderLabel(x))
         .filter(Boolean)
     )
+  );
+}
+
+function getChecklistItemCount(checklistArr, opt) {
+  const target = String(opt || "").trim().toUpperCase();
+  if (!target) return 0;
+  let total = 0;
+  for (const item of checklistArr || []) {
+    const s = String(item || "").trim();
+    const m = s.match(/^(\d+)\s+(.+)$/i);
+    if (m) {
+      const qty = Number(m[1]);
+      const label = m[2].trim().toUpperCase();
+      if (label === target) total += Number.isFinite(qty) && qty > 0 ? qty : 1;
+    } else if (s.toUpperCase() === target) {
+      total += 1;
+    }
+  }
+  return total;
+}
+
+function setChecklistItemCount(checklistArr, opt, nextCount) {
+  const target = String(opt || "").trim().toUpperCase();
+  const kept = (checklistArr || []).filter((item) => {
+    const s = String(item || "").trim();
+    const m = s.match(/^(\d+)\s+(.+)$/i);
+    const label = (m ? m[2] : s).trim().toUpperCase();
+    return label !== target;
+  });
+  const count = Math.max(0, Number(nextCount) || 0);
+  if (count === 1) kept.push(target);
+  else if (count > 1) kept.push(`${count} ${target}`);
+  return kept;
+}
+
+function isRowGraduasiEligible(row) {
+  const autoKet = computeAutoFormulaValue(row, "KET GRADUASI", getCellValue);
+  const rawKet = String(getCellValue(row, "KET GRADUASI") || "").toUpperCase();
+  const combined = `${String(autoKet || "").toUpperCase()} ${rawKet}`.trim();
+  if (!combined) return false;
+  if (
+    combined.includes("TIDAK BISA DI GRADUASI") ||
+    combined.includes("BELUM BISA DI GRADUASI") ||
+    combined.includes("TIDAK BISA GRADUASI")
+  ) {
+    return false;
+  }
+  return (
+    combined.includes("BISA DI GRADUASI") ||
+    combined.includes("BISA GRADUASI") ||
+    combined.includes("SIAP GRADUASI")
   );
 }
 
@@ -2892,16 +2946,38 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
             <tbody className="divide-y divide-blue-200/10">
               {paginatedRows.map((row, idx) => {
                 const checked = isCrudUnlocked && selectedSet.has(String(row.id));
-                const rowBg = checked ? "bg-[#2C2A18]" : "bg-[#091D3D]";
+                const isGraduasiRed = isRowGraduasiEligible(row);
+                const rowBg = isGraduasiRed
+                  ? checked
+                    ? "bg-[#6B1824]"
+                    : "bg-[#53111C]"
+                  : checked
+                  ? "bg-[#2C2A18]"
+                  : "bg-[#091D3D]";
+                const stickyFrozenBg = isGraduasiRed
+                  ? checked
+                    ? "bg-[#7A1C2A]"
+                    : "bg-[#631422]"
+                  : checked
+                  ? "bg-[#2C2A18]"
+                  : "bg-[#0C254F]";
                 return (
                   <tr
                     key={row.id}
-                    className={`transition ${checked ? "bg-amber-500/15" : "hover:bg-blue-500/15"}`}
+                    className={`transition ${
+                      isGraduasiRed
+                        ? "bg-rose-900/65 hover:bg-rose-800/75"
+                        : checked
+                        ? "bg-amber-500/15"
+                        : "hover:bg-blue-500/15"
+                    }`}
                   >
                     {isCrudUnlocked && (
                       <td
                         style={{ width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH, left: 0 }}
-                        className={`kpm-sticky-cell p-2.5 sm:p-3 sticky z-20 border-r border-blue-300/10 ${rowBg}`}
+                        className={`kpm-sticky-cell p-2.5 sm:p-3 sticky z-20 border-r ${
+                          isGraduasiRed ? "border-rose-400/35" : "border-blue-300/10"
+                        } ${rowBg}`}
                       >
                         <button
                           type="button"
@@ -2922,7 +2998,11 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                         minWidth: NO_COL_WIDTH,
                         left: isCrudUnlocked ? CHECKBOX_COL_WIDTH : 0,
                       }}
-                      className={`kpm-sticky-cell p-2.5 sm:p-3 sticky z-20 border-r border-blue-300/10 text-blue-200/70 ${rowBg}`}
+                      className={`kpm-sticky-cell p-2.5 sm:p-3 sticky z-20 border-r ${
+                        isGraduasiRed
+                          ? "border-rose-400/35 text-rose-100 font-semibold"
+                          : "border-blue-300/10 text-blue-200/70"
+                      } ${rowBg}`}
                     >
                       {pageStartIdx + idx + 1}
                     </td>
@@ -2936,7 +3016,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                           ? "-"
                           : cfg.type === "currency"
                           ? formatRupiah(rawVal)
-                          : cfg.type === "checkbox"
+                          : cfg.type === "checkbox" || col === "KOMPONEN"
                           ? parseChecklistValues(rawVal).join(", ") || "-"
                           : String(rawVal);
                       const isFrozen = frozenSet.has(col);
@@ -2952,17 +3032,27 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                           }}
                           className={`kpm-sticky-cell p-2.5 sm:p-3 whitespace-nowrap ${
                             isFrozen
-                              ? `sticky z-20 border-r border-amber-400/35 shadow-[2px_0_8px_rgba(2,6,23,0.5)] ${
-                                  checked ? "bg-[#2C2A18]" : "bg-[#0C254F]"
-                                }`
+                              ? `sticky z-20 border-r shadow-[2px_0_8px_rgba(2,6,23,0.5)] ${
+                                  isGraduasiRed ? "border-rose-300/45" : "border-amber-400/35"
+                                } ${stickyFrozenBg}`
                               : ""
-                          } ${isEditableName ? "font-semibold text-white" : "text-blue-50/90"}`}
+                          } ${
+                            isGraduasiRed
+                              ? "text-rose-50 font-medium"
+                              : isEditableName
+                              ? "font-semibold text-white"
+                              : "text-blue-50/90"
+                          }`}
                         >
                           {isEditableName ? (
                             <button
                               type="button"
                               onClick={() => openEdit(row)}
-                              className="text-left font-semibold text-white hover:text-amber-300 underline decoration-amber-400/40 underline-offset-4 transition"
+                              className={`text-left font-semibold underline underline-offset-4 transition ${
+                                isGraduasiRed
+                                  ? "text-white hover:text-rose-200 decoration-rose-200/70"
+                                  : "text-white hover:text-amber-300 decoration-amber-400/40"
+                              }`}
                               title="Klik nama untuk edit / isi data KPM"
                             >
                               {displayVal}
@@ -2975,9 +3065,9 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     })}
                     {isCrudUnlocked && (
                       <td
-                        className={`p-2.5 sm:p-3 border-l border-blue-300/15 whitespace-nowrap ${rowBg} ${
-                          isCompactViewport ? "" : "sticky right-0 z-20"
-                        }`}
+                        className={`p-2.5 sm:p-3 border-l whitespace-nowrap ${
+                          isGraduasiRed ? "border-rose-400/35" : "border-blue-300/15"
+                        } ${rowBg} ${isCompactViewport ? "" : "sticky right-0 z-20"}`}
                       >
                         <div className="flex items-center gap-1.5">
                           <button
@@ -3132,7 +3222,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                       <option value="currency">Rupiah (Rp)</option>
                       <option value="number">Angka (Number)</option>
                       <option value="select">Dropdown (Pilihan)</option>
-                      <option value="checkbox">Ceklist (Multi Pilihan)</option>
+                      <option value="checkbox">Ceklist (Multi Pilihan + Jumlah)</option>
                       <option value="tel">Telepon / HP</option>
                       <option value="textarea">Paragraf / Catatan</option>
                     </select>
@@ -3162,7 +3252,7 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                       onChange={(e) => setConfigOptionsText(e.target.value)}
                       placeholder={
                         configType === "checkbox"
-                          ? "Contoh: BALITA, IBU HAMIL, ANAK SD, LANSIA"
+                          ? "Contoh: BALITA, IBU HAMIL, ANAK SD, LANSIA, DISABILITAS"
                           : "Contoh: AKTIF, NONAKTIF, MENINGGAL, PINDAH"
                       }
                       className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/15 text-white"
@@ -3194,9 +3284,12 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
               {effectiveDisplayColumns.map((col) => {
                 const cfg = fieldConfigs[col] || {};
                 const hasPreset = Array.isArray(DROPDOWN_PRESETS[col]);
-                const fieldType = cfg.type || (hasPreset ? "select" : "text");
+                const fieldType =
+                  cfg.type || (col === "KOMPONEN" ? "checkbox" : hasPreset ? "select" : "text");
                 const baseOpts = Array.isArray(cfg.options)
                   ? cfg.options
+                  : col === "KOMPONEN"
+                  ? ["LANSIA", "DISABILITAS", "BALITA", "IBU HAMIL", "ANAK SD", "ANAK SMP", "ANAK SMA"]
                   : DROPDOWN_PRESETS[col] || [];
                 const dynamicOpts =
                   col === "KABUPATEN"
@@ -3248,33 +3341,74 @@ export default function DataKPM({ kpmList = [], extraColumns = [], onLocalSync, 
                     </div>
 
                     {fieldType === "checkbox" && !isCustomMode ? (
-                      <div className="p-2.5 rounded-xl bg-slate-950/85 border border-blue-300/25 flex flex-wrap gap-2 max-h-28 overflow-y-auto">
+                      <div className="p-2.5 rounded-xl bg-slate-950/85 border border-blue-300/25 flex flex-wrap gap-2 max-h-36 overflow-y-auto">
                         {options.length > 0 ? (
                           options.map((opt) => {
-                            const active = checkedChecklist.includes(opt);
+                            const count = getChecklistItemCount(checkedChecklist, opt);
+                            const active = count > 0;
                             return (
-                              <button
+                              <div
                                 key={opt}
-                                type="button"
-                                onClick={() => {
-                                  const next = active
-                                    ? checkedChecklist.filter((x) => x !== opt)
-                                    : [...checkedChecklist, opt];
-                                  setFormData({ ...formData, [col]: next.join(", ") });
-                                }}
                                 className={`px-2 py-1 rounded-lg text-[11px] border inline-flex items-center gap-1 transition ${
                                   active
                                     ? "bg-emerald-500/25 border-emerald-400/60 text-emerald-100 font-semibold"
                                     : "bg-slate-900 border-white/10 text-blue-200 hover:border-amber-400/50"
                                 }`}
                               >
-                                {active ? (
-                                  <CheckSquare className="w-3.5 h-3.5 text-emerald-300" />
-                                ) : (
-                                  <Square className="w-3.5 h-3.5 text-slate-400" />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextCount = active ? 0 : 1;
+                                    const next = setChecklistItemCount(
+                                      checkedChecklist,
+                                      opt,
+                                      nextCount
+                                    );
+                                    setFormData({ ...formData, [col]: next.join(", ") });
+                                  }}
+                                  className="inline-flex items-center gap-1"
+                                  title={`Toggle ${opt}`}
+                                >
+                                  {active ? (
+                                    <CheckSquare className="w-3.5 h-3.5 text-emerald-300" />
+                                  ) : (
+                                    <Square className="w-3.5 h-3.5 text-slate-400" />
+                                  )}
+                                  <span>{count > 1 ? `${count} ${opt}` : opt}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = setChecklistItemCount(
+                                      checkedChecklist,
+                                      opt,
+                                      count + 1
+                                    );
+                                    setFormData({ ...formData, [col]: next.join(", ") });
+                                  }}
+                                  className="ml-0.5 px-1 rounded bg-emerald-400/25 hover:bg-emerald-400/45 text-emerald-100 font-bold"
+                                  title={`Tambah 1 ${opt}`}
+                                >
+                                  +
+                                </button>
+                                {active && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = setChecklistItemCount(
+                                        checkedChecklist,
+                                        opt,
+                                        count - 1
+                                      );
+                                      setFormData({ ...formData, [col]: next.join(", ") });
+                                    }}
+                                    className="px-1 rounded bg-rose-500/25 hover:bg-rose-500/45 text-rose-100 font-bold"
+                                    title={`Kurangi 1 ${opt}`}
+                                  >
+                                    -
+                                  </button>
                                 )}
-                                <span>{opt}</span>
-                              </button>
+                              </div>
                             );
                           })
                         ) : (
