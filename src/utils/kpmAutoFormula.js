@@ -283,18 +283,39 @@ export function sanitizeKpmKey(key) {
   return String(key || "item").replace(/[.#$/[\]]/g, "_");
 }
 
+export function getRowNik(row) {
+  return digitsOnly(getKpmCellValue(row, "NIK") || row?.nik);
+}
+
+export function getRowNoKk(row) {
+  return digitsOnly(getKpmCellValue(row, "NO KK") || row?.noKK);
+}
+
+export function getRowCandidateNames(row) {
+  const rawNames = [
+    getKpmCellValue(row, "NAMA"),
+    getKpmCellValue(row, "NAMA KEPALA KELUARGA"),
+    getKpmCellValue(row, "ISTRI"),
+    getKpmCellValue(row, "NAMA PENGURUS"),
+    row?.nama,
+    row?.kepalaKeluarga,
+  ];
+  return Array.from(new Set(rawNames.map(normalizePersonName).filter(Boolean)));
+}
+
+export function buildKkNameKeys(row) {
+  const kk = getRowNoKk(row);
+  if (!kk) return [];
+  return getRowCandidateNames(row).map((name) => `${kk}__${name}`);
+}
+
 export function buildKpmDedupKey(row, fallbackIdx = 0) {
-  const nik = digitsOnly(getKpmCellValue(row, "NIK") || row?.nik);
+  const nik = getRowNik(row);
   if (nik.length >= 8) return `nik_${nik}`;
 
-  const kk = digitsOnly(getKpmCellValue(row, "NO KK") || row?.noKK);
-  const nama = normalizePersonName(
-    getKpmCellValue(row, "NAMA") ||
-      getKpmCellValue(row, "NAMA KEPALA KELUARGA") ||
-      getKpmCellValue(row, "NAMA PENGURUS") ||
-      row?.nama ||
-      row?.kepalaKeluarga
-  );
+  const kk = getRowNoKk(row);
+  const names = getRowCandidateNames(row);
+  const nama = names[0] || "";
   const desa = normalizePersonName(getKpmCellValue(row, "DESA/KELURAHAN") || "");
 
   if (kk && nama) return `kk_${kk}_${nama.replace(/\s+/g, "_")}`;
@@ -302,6 +323,74 @@ export function buildKpmDedupKey(row, fallbackIdx = 0) {
   if (kk) return `kk_${kk}`;
   if (nama) return `nama_${nama.replace(/\s+/g, "_")}`;
   return `row_${fallbackIdx}`;
+}
+
+/**
+ * Deteksi baris ganda di dalam dataset aktif:
+ * - Prioritas 1: NIK sama persis (jika NIK >= 8 digit)
+ * - Prioritas 2: Jika NIK belum ada, cek NO KK + salah satu nama (NAMA / KEPALA KELUARGA / ISTRI / PENGURUS)
+ */
+export function detectDuplicateRows(rows = []) {
+  const list = Array.isArray(rows) ? rows : [];
+  const nikGroups = new Map();
+  const kkNameGroups = new Map();
+
+  list.forEach((row, idx) => {
+    const id = String(row?.id ?? idx);
+    const nik = getRowNik(row);
+    if (nik.length >= 8) {
+      if (!nikGroups.has(nik)) nikGroups.set(nik, []);
+      nikGroups.get(nik).push({ idx, id, row });
+    } else {
+      const kkKeys = buildKkNameKeys(row);
+      if (kkKeys.length > 0) {
+        const primaryKey = kkKeys[0];
+        if (!kkNameGroups.has(primaryKey)) kkNameGroups.set(primaryKey, []);
+        kkNameGroups.get(primaryKey).push({ idx, id, row });
+      }
+    }
+  });
+
+  const duplicateIds = new Set();
+  const duplicateReasons = new Map();
+  const keepIds = new Set();
+  const removeDuplicateIds = [];
+
+  for (const [nik, group] of nikGroups.entries()) {
+    if (group.length > 1) {
+      group.forEach((item, i) => {
+        duplicateIds.add(item.id);
+        duplicateReasons.set(item.id, `NIK sama (${nik})`);
+        if (i === 0) keepIds.add(item.id);
+        else removeDuplicateIds.push(item.id);
+      });
+    }
+  }
+
+  for (const [kkKey, group] of kkNameGroups.entries()) {
+    if (group.length > 1) {
+      group.forEach((item, i) => {
+        duplicateIds.add(item.id);
+        duplicateReasons.set(item.id, `NO KK + Nama sama (${kkKey.replace("__", " · ")})`);
+        if (i === 0) keepIds.add(item.id);
+        else removeDuplicateIds.push(item.id);
+      });
+    }
+  }
+
+  const uniqueRows = list.filter((row, idx) => {
+    const id = String(row?.id ?? idx);
+    return !removeDuplicateIds.includes(id);
+  });
+
+  return {
+    duplicateIds,
+    duplicateReasons,
+    duplicateCount: duplicateIds.size,
+    removableCount: removeDuplicateIds.length,
+    removeDuplicateIds,
+    uniqueRows,
+  };
 }
 
 export function getCurrentYearWita() {
@@ -492,9 +581,9 @@ export function isGraduasiRowEligible(row, getCellValue = getKpmCellValue) {
 
 /**
  * Aturan Upload Excel:
- * - Tolak jika NIK sudah ada (kecuali field kosong pada data lama seperti DESA/KELURAHAN/KELURAHAN/DESA -> diisi)
- * - Tolak jika NO KK + NAMA sudah ada
- * - Masukkan jika belum ada yang sama
+ * 1. Jika NIK ada (>= 8 digit) -> UTAMAKAN NIK DULU. Jika NIK sama persis -> TOLAK DATA MASUK.
+ * 2. Jika NIK belum ada -> CEK NO KK + NAMA (kepala keluarga / istri / pengurus). Jika sama persis -> TOLAK DATA MASUK.
+ * 3. Jika lolos -> MASUKKAN DATA.
  */
 export function processExcelUploadWithRules(existingRows = [], incomingRows = [], activeColumns = []) {
   const baseRows = (Array.isArray(existingRows) ? existingRows : []).map((r, i) => {
@@ -502,76 +591,48 @@ export function processExcelUploadWithRules(existingRows = [], incomingRows = []
     return { ...norm, id: sanitizeKpmKey(norm.id || buildKpmDedupKey(norm, i)) };
   });
 
-  const nikIndex = new Map();
-  const kkNamaIndex = new Map();
+  const nikSet = new Set();
+  const kkNameSet = new Set();
 
-  baseRows.forEach((row, idx) => {
-    const nik = digitsOnly(getKpmCellValue(row, "NIK"));
-    const kk = digitsOnly(getKpmCellValue(row, "NO KK"));
-    const nama = normalizePersonName(
-      getKpmCellValue(row, "NAMA") || getKpmCellValue(row, "NAMA KEPALA KELUARGA")
-    );
-    if (nik.length >= 8 && !nikIndex.has(nik)) nikIndex.set(nik, idx);
-    if (kk && nama && !kkNamaIndex.has(`${kk}__${nama}`)) kkNamaIndex.set(`${kk}__${nama}`, idx);
+  baseRows.forEach((row) => {
+    const nik = getRowNik(row);
+    if (nik.length >= 8) nikSet.add(nik);
+    buildKkNameKeys(row).forEach((k) => kkNameSet.add(k));
   });
 
   const nextRows = [...baseRows];
   let insertedCount = 0;
-  let backfilledCount = 0;
   let rejectedNikCount = 0;
   let rejectedKkNamaCount = 0;
   const rejectedSamples = [];
 
   (Array.isArray(incomingRows) ? incomingRows : []).forEach((raw, i) => {
     const norm = normalizeKpmRow(raw);
-    const nik = digitsOnly(getKpmCellValue(norm, "NIK"));
-    const kk = digitsOnly(getKpmCellValue(norm, "NO KK"));
-    const nama = normalizePersonName(
-      getKpmCellValue(norm, "NAMA") || getKpmCellValue(norm, "NAMA KEPALA KELUARGA")
-    );
-    const kkNamaKey = kk && nama ? `${kk}__${nama}` : "";
+    const nik = getRowNik(norm);
+    const kk = getRowNoKk(norm);
+    const names = getRowCandidateNames(norm);
+    const kkKeys = buildKkNameKeys(norm);
 
-    const existingNikIdx = nik.length >= 8 ? nikIndex.get(nik) : undefined;
-    const existingKkNamaIdx = kkNamaKey ? kkNamaIndex.get(kkNamaKey) : undefined;
-
-    if (existingNikIdx !== undefined) {
-      const existingRow = nextRows[existingNikIdx];
-      let filledAny = false;
-      const merged = { ...existingRow };
-
-      for (const [k, v] of Object.entries(norm)) {
-        if (SYSTEM_META_KEYS.has(k)) continue;
-        const incomingStr = String(v ?? "").trim();
-        if (!incomingStr || incomingStr === "-") continue;
-        const currentVal = String(getKpmCellValue(merged, k) ?? "").trim();
-        if (!currentVal || currentVal === "-") {
-          merged[k] = v;
-          filledAny = true;
-        }
-      }
-
-      if (filledAny) {
-        const withFormula = applyAutoFormulasToRow(merged, activeColumns, getKpmCellValue);
-        nextRows[existingNikIdx] = { ...withFormula, id: existingRow.id };
-        backfilledCount += 1;
-      } else {
+    if (nik.length >= 8) {
+      if (nikSet.has(nik)) {
         rejectedNikCount += 1;
         if (rejectedSamples.length < 5) {
-          rejectedSamples.push(`NIK ${nik} (${nama || "-"})`);
+          rejectedSamples.push(`NIK ${nik} (${names[0] || "-"})`);
         }
+        return;
       }
-      return;
+    } else if (kkKeys.length > 0) {
+      const matchedKkName = kkKeys.some((k) => kkNameSet.has(k));
+      if (matchedKkName) {
+        rejectedKkNamaCount += 1;
+        if (rejectedSamples.length < 5) {
+          rejectedSamples.push(`NO KK ${kk} + ${names[0] || "-"}`);
+        }
+        return;
+      }
     }
 
-    if (existingKkNamaIdx !== undefined) {
-      rejectedKkNamaCount += 1;
-      if (rejectedSamples.length < 5) {
-        rejectedSamples.push(`NO KK ${kk} + ${nama}`);
-      }
-      return;
-    }
-
-    const dedupKey = sanitizeKpmKey(buildKpmDedupKey(norm, baseRows.length + i));
+    const dedupKey = sanitizeKpmKey(buildKpmDedupKey(norm, nextRows.length + i));
     const finalRow = applyAutoFormulasToRow(
       { ...norm, id: dedupKey },
       activeColumns,
@@ -580,14 +641,13 @@ export function processExcelUploadWithRules(existingRows = [], incomingRows = []
     nextRows.push(finalRow);
     insertedCount += 1;
 
-    if (nik.length >= 8) nikIndex.set(nik, nextRows.length - 1);
-    if (kkNamaKey) kkNamaIndex.set(kkNamaKey, nextRows.length - 1);
+    if (nik.length >= 8) nikSet.add(nik);
+    kkKeys.forEach((k) => kkNameSet.add(k));
   });
 
   return {
     rows: nextRows,
     insertedCount,
-    backfilledCount,
     rejectedNikCount,
     rejectedKkNamaCount,
     rejectedSamples,
