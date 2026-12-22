@@ -12,6 +12,9 @@ import {
   Layers,
   Check,
   Loader2,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
 } from "lucide-react";
 import { exportRowsToExcel, exportRowsToCSV } from "../services/excelService";
 import {
@@ -286,6 +289,19 @@ export function summarizeGraduasiRows(rows = []) {
   };
 }
 
+// Helper perbandingan teks abjad Indonesia (nilai kosong/"-" diletakkan di paling bawah)
+function compareText(aVal, bVal, dir = "asc") {
+  const a = String(aVal ?? "").trim();
+  const b = String(bVal ?? "").trim();
+  const aEmpty = !a || a === "-";
+  const bEmpty = !b || b === "-";
+  if (aEmpty && bEmpty) return 0;
+  if (aEmpty) return 1;
+  if (bEmpty) return -1;
+  const cmp = a.localeCompare(b, "id", { sensitivity: "base", numeric: true });
+  return dir === "asc" ? cmp : -cmp;
+}
+
 export default function Graduasi({
   kpmList = [],
   extraColumns = [],
@@ -296,6 +312,8 @@ export default function Graduasi({
   const [search, setSearch] = useState("");
   const [kategoriFilter, setKategoriFilter] = useState("SEMUA");
   const [wilayahFilter, setWilayahFilter] = useState("SEMUA");
+  const [sortBy, setSortBy] = useState("desa"); // Default: Desa -> otomatis Nama sesuai abjad
+  const [sortDir, setSortDir] = useState("asc"); // "asc" | "desc"
   const [notesMap, setNotesMap] = useState(() => readCachedNotes());
   const [siksngMap, setSiksngMap] = useState(() => readCachedSiksng());
   const [draftNotes, setDraftNotes] = useState({});
@@ -382,6 +400,16 @@ export default function Graduasi({
       });
       const istri = istriFromRow || getField(istriFromArt, ["NAMA", "nama"]) || "-";
 
+      const pengurus =
+        getField(row, [
+          "NAMA PENGURUS",
+          "PENGURUS",
+          "pengurus",
+          "namaPengurus",
+          "NAMA KETUA",
+          "KETUA KELOMPOK",
+        ]) || "-";
+
       const desa = resolveDesaGraduasi(row);
 
       const gradMatch = (Array.isArray(graduasiList) ? graduasiList : []).find((g) => {
@@ -432,6 +460,7 @@ export default function Graduasi({
         _nik: nik || "-",
         _kepalaKeluarga: kepalaKeluarga,
         _istri: istri,
+        _pengurus: pengurus,
         _desa: desa,
         _graduasi: graduasiVal,
         _ketGraduasi: ketGraduasi,
@@ -468,6 +497,26 @@ export default function Graduasi({
       return notesMap[key];
     }
     return row._gradMatchKeterangan || getField(row, ["KETERANGAN", "keterangan"]);
+  };
+
+  const handleSort = (columnKey) => {
+    if (sortBy === columnKey) {
+      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(columnKey);
+      setSortDir("asc");
+    }
+  };
+
+  const renderSortIcon = (columnKey) => {
+    if (sortBy !== columnKey) {
+      return <ArrowUpDown className="w-3 h-3 opacity-45 shrink-0" />;
+    }
+    return sortDir === "asc" ? (
+      <ArrowUp className="w-3 h-3 text-amber-300 shrink-0" />
+    ) : (
+      <ArrowDown className="w-3 h-3 text-amber-300 shrink-0" />
+    );
   };
 
   const syncSiksngAndStatusToKpm = async (row, nextSiksng, nextKetSiksng) => {
@@ -601,7 +650,7 @@ export default function Graduasi({
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return summary.list.filter((r) => {
+    const filtered = summary.list.filter((r) => {
       const okKat =
         kategoriFilter === "SEMUA" || r.kategoriGraduasi === kategoriFilter;
       const wil = (r._desa && r._desa !== "-" ? r._desa : "LAINNYA").toUpperCase();
@@ -612,6 +661,7 @@ export default function Graduasi({
         r._nik,
         r._kepalaKeluarga,
         r._istri,
+        r._pengurus,
         r._desa,
         r._graduasi,
         r._ketGraduasi,
@@ -625,6 +675,63 @@ export default function Graduasi({
         .toLowerCase();
       return okKat && okWil && (!q || hay.includes(q));
     });
+
+    const getSortValue = (row, key) => {
+      switch (key) {
+        case "noKK":
+          return row._noKK;
+        case "nik":
+          return row._nik;
+        case "nama":
+          return row._kepalaKeluarga;
+        case "istri":
+          return row._istri;
+        case "pengurus":
+          return row._pengurus;
+        case "desa":
+          return row._desa;
+        case "graduasi":
+          return row._graduasi;
+        case "kategori":
+          return row.kategoriGraduasi;
+        case "ketGraduasi":
+          return row._ketGraduasi;
+        case "siksng":
+          return row._siksng;
+        case "ketSiksng":
+          return row._ketSiksng;
+        case "status":
+          return row._status;
+        case "catatan":
+          return getKeteranganValue(row);
+        default:
+          return row._desa;
+      }
+    };
+
+    return [...filtered].sort((a, b) => {
+      // 1. Urutan utama sesuai kolom yang dipilih user
+      const primary = compareText(
+        getSortValue(a, sortBy),
+        getSortValue(b, sortBy),
+        sortDir
+      );
+      if (primary !== 0) return primary;
+
+      // 2. Jika nilai utama sama (mis. sama-sama 1 desa), otomatis urutkan Nama Kepala Keluarga sesuai abjad (A-Z)
+      if (sortBy !== "nama") {
+        const byNama = compareText(a._kepalaKeluarga, b._kepalaKeluarga, "asc");
+        if (byNama !== 0) return byNama;
+      }
+
+      // 3. Fallback sekunder: Desa (A-Z) lalu Istri (A-Z)
+      if (sortBy !== "desa") {
+        const byDesa = compareText(a._desa, b._desa, "asc");
+        if (byDesa !== 0) return byDesa;
+      }
+
+      return compareText(a._istri, b._istri, "asc");
+    });
   }, [
     summary.list,
     kategoriFilter,
@@ -632,6 +739,8 @@ export default function Graduasi({
     search,
     draftNotes,
     notesMap,
+    sortBy,
+    sortDir,
   ]);
 
   const exportColumns = useMemo(
@@ -640,6 +749,7 @@ export default function Graduasi({
       "NIK",
       "NAMA KEPALA KELUARGA",
       "ISTRI",
+      "PENGURUS",
       "DESA/KELURAHAN",
       "GRADUASI",
       "KATEGORI GRADUASI",
@@ -659,6 +769,7 @@ export default function Graduasi({
         NIK: r._nik,
         "NAMA KEPALA KELUARGA": r._kepalaKeluarga,
         ISTRI: r._istri,
+        PENGURUS: r._pengurus,
         "DESA/KELURAHAN": r._desa,
         GRADUASI: r._graduasi || "-",
         "KATEGORI GRADUASI": r.kategoriGraduasi,
@@ -683,6 +794,7 @@ export default function Graduasi({
             <td>${r._nik}</td>
             <td>${r._kepalaKeluarga}</td>
             <td>${r._istri}</td>
+            <td>${r._pengurus}</td>
             <td>${r._desa}</td>
             <td>${r._graduasi || "-"}</td>
             <td>${r.kategoriGraduasi}</td>
@@ -700,7 +812,7 @@ export default function Graduasi({
       </head><body>
       <h3>Rekap KPM Graduasi (${filteredRows.length} Data)</h3>
       <p>Total: ${summary.total} | PPSE: ${summary.ppse} | Mandiri: ${summary.mandiri} | Alami: ${summary.alami} | Lainnya: ${summary.lainnya}</p>
-      <table><thead><tr><th>NO</th><th>NO KK</th><th>NIK</th><th>NAMA KEPALA KELUARGA</th><th>ISTRI</th><th>DESA/KELURAHAN</th><th>GRADUASI</th><th>KATEGORI</th><th>KET GRADUASI</th><th>SIKSNG</th><th>KET SIKSNG</th><th>STATUS</th><th>CATATAN MANUAL</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+      <table><thead><tr><th>NO</th><th>NO KK</th><th>NIK</th><th>NAMA KEPALA KELUARGA</th><th>ISTRI</th><th>PENGURUS</th><th>DESA/KELURAHAN</th><th>GRADUASI</th><th>KATEGORI</th><th>KET GRADUASI</th><th>SIKSNG</th><th>KET SIKSNG</th><th>STATUS</th><th>CATATAN MANUAL</th></tr></thead><tbody>${rowsHtml}</tbody></table>
       <script>window.onload=()=>window.print();</script></body></html>
     `);
     win.document.close();
@@ -852,14 +964,14 @@ export default function Graduasi({
         </button>
       </div>
 
-      {/* Filter Pencarian & Wilayah */}
-      <div className="flex flex-col sm:flex-row gap-2">
-        <div className="relative flex-1">
+      {/* Filter Pencarian, Wilayah & Urutan Abjad */}
+      <div className="flex flex-col sm:flex-row flex-wrap gap-2">
+        <div className="relative flex-1 min-w-[220px]">
           <Search className="w-4 h-4 text-blue-200/70 absolute left-3 top-2.5" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari NO KK, NIK, kepala keluarga, istri, desa, graduasi, ket graduasi, SIKSNG, atau catatan..."
+            placeholder="Cari NO KK, NIK, kepala keluarga, istri, pengurus, desa, graduasi, ket graduasi, SIKSNG, atau catatan..."
             className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
           />
         </div>
@@ -885,6 +997,47 @@ export default function Graduasi({
             </option>
           ))}
         </select>
+        <div className="flex items-center gap-1.5">
+          <select
+            value={sortBy}
+            onChange={(e) => {
+              setSortBy(e.target.value);
+              setSortDir("asc");
+            }}
+            className="px-3 py-2 rounded-xl bg-[#0B2246] border border-cyan-400/35 text-xs text-amber-200 font-semibold"
+            title="Pilih kolom pengurutan"
+          >
+            <option value="desa">Urut: Desa → Nama</option>
+            <option value="nama">Urut: Nama Kepala Keluarga</option>
+            <option value="istri">Urut: Nama Istri</option>
+            <option value="pengurus">Urut: Nama Pengurus</option>
+            <option value="noKK">Urut: NO KK</option>
+            <option value="nik">Urut: NIK</option>
+            <option value="graduasi">Urut: Graduasi</option>
+            <option value="kategori">Urut: Kategori</option>
+            <option value="ketGraduasi">Urut: Ket Graduasi</option>
+            <option value="siksng">Urut: SIKSNG</option>
+            <option value="ketSiksng">Urut: Ket SIKSNG</option>
+            <option value="status">Urut: Status</option>
+            <option value="catatan">Urut: Catatan Manual</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => setSortDir((prev) => (prev === "asc" ? "desc" : "asc"))}
+            className="px-3 py-2 rounded-xl bg-[#0B2246] hover:bg-blue-900/60 border border-cyan-400/35 text-xs text-white font-semibold inline-flex items-center gap-1 shrink-0"
+            title="Balik arah urutan"
+          >
+            {sortDir === "asc" ? (
+              <>
+                <ArrowUp className="w-3.5 h-3.5 text-amber-300" /> A–Z
+              </>
+            ) : (
+              <>
+                <ArrowDown className="w-3.5 h-3.5 text-amber-300" /> Z–A
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Tabel Rapi */}
@@ -893,19 +1046,109 @@ export default function Graduasi({
           <thead className="bg-[#0A244D] text-amber-200 uppercase text-[10px]">
             <tr>
               <th className="px-3 py-2.5 border-b border-blue-300/15">NO</th>
-              <th className="px-3 py-2.5 border-b border-blue-300/15">NO KK</th>
-              <th className="px-3 py-2.5 border-b border-blue-300/15">NIK</th>
-              <th className="px-3 py-2.5 border-b border-blue-300/15">NAMA KEPALA KELUARGA</th>
-              <th className="px-3 py-2.5 border-b border-blue-300/15">ISTRI</th>
-              <th className="px-3 py-2.5 border-b border-blue-300/15">DESA/KELURAHAN</th>
-              <th className="px-3 py-2.5 border-b border-blue-300/15">GRADUASI</th>
-              <th className="px-3 py-2.5 border-b border-blue-300/15">KATEGORI</th>
-              <th className="px-3 py-2.5 border-b border-blue-300/15">KET GRADUASI</th>
-              <th className="px-3 py-2.5 border-b border-blue-300/15">SIKSNG</th>
-              <th className="px-3 py-2.5 border-b border-blue-300/15">KET SIKSNG</th>
-              <th className="px-3 py-2.5 border-b border-blue-300/15">STATUS</th>
-              <th className="px-3 py-2.5 border-b border-blue-300/15 min-w-[260px]">
-                CATATAN (MANUAL)
+              <th
+                onClick={() => handleSort("noKK")}
+                className="px-3 py-2.5 border-b border-blue-300/15 cursor-pointer select-none hover:bg-blue-900/40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  NO KK {renderSortIcon("noKK")}
+                </span>
+              </th>
+              <th
+                onClick={() => handleSort("nik")}
+                className="px-3 py-2.5 border-b border-blue-300/15 cursor-pointer select-none hover:bg-blue-900/40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  NIK {renderSortIcon("nik")}
+                </span>
+              </th>
+              <th
+                onClick={() => handleSort("nama")}
+                className="px-3 py-2.5 border-b border-blue-300/15 cursor-pointer select-none hover:bg-blue-900/40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  NAMA KEPALA KELUARGA {renderSortIcon("nama")}
+                </span>
+              </th>
+              <th
+                onClick={() => handleSort("istri")}
+                className="px-3 py-2.5 border-b border-blue-300/15 cursor-pointer select-none hover:bg-blue-900/40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  ISTRI {renderSortIcon("istri")}
+                </span>
+              </th>
+              <th
+                onClick={() => handleSort("pengurus")}
+                className="px-3 py-2.5 border-b border-blue-300/15 cursor-pointer select-none hover:bg-blue-900/40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  PENGURUS {renderSortIcon("pengurus")}
+                </span>
+              </th>
+              <th
+                onClick={() => handleSort("desa")}
+                className="px-3 py-2.5 border-b border-blue-300/15 cursor-pointer select-none hover:bg-blue-900/40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  DESA/KELURAHAN {renderSortIcon("desa")}
+                </span>
+              </th>
+              <th
+                onClick={() => handleSort("graduasi")}
+                className="px-3 py-2.5 border-b border-blue-300/15 cursor-pointer select-none hover:bg-blue-900/40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  GRADUASI {renderSortIcon("graduasi")}
+                </span>
+              </th>
+              <th
+                onClick={() => handleSort("kategori")}
+                className="px-3 py-2.5 border-b border-blue-300/15 cursor-pointer select-none hover:bg-blue-900/40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  KATEGORI {renderSortIcon("kategori")}
+                </span>
+              </th>
+              <th
+                onClick={() => handleSort("ketGraduasi")}
+                className="px-3 py-2.5 border-b border-blue-300/15 cursor-pointer select-none hover:bg-blue-900/40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  KET GRADUASI {renderSortIcon("ketGraduasi")}
+                </span>
+              </th>
+              <th
+                onClick={() => handleSort("siksng")}
+                className="px-3 py-2.5 border-b border-blue-300/15 cursor-pointer select-none hover:bg-blue-900/40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  SIKSNG {renderSortIcon("siksng")}
+                </span>
+              </th>
+              <th
+                onClick={() => handleSort("ketSiksng")}
+                className="px-3 py-2.5 border-b border-blue-300/15 cursor-pointer select-none hover:bg-blue-900/40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  KET SIKSNG {renderSortIcon("ketSiksng")}
+                </span>
+              </th>
+              <th
+                onClick={() => handleSort("status")}
+                className="px-3 py-2.5 border-b border-blue-300/15 cursor-pointer select-none hover:bg-blue-900/40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  STATUS {renderSortIcon("status")}
+                </span>
+              </th>
+              <th
+                onClick={() => handleSort("catatan")}
+                className="px-3 py-2.5 border-b border-blue-300/15 min-w-[260px] cursor-pointer select-none hover:bg-blue-900/40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  CATATAN (MANUAL) {renderSortIcon("catatan")}
+                </span>
               </th>
             </tr>
           </thead>
@@ -928,6 +1171,9 @@ export default function Graduasi({
                   </td>
                   <td className="px-3 py-2 text-blue-100/90 max-w-[180px] truncate" title={row._istri}>
                     {row._istri}
+                  </td>
+                  <td className="px-3 py-2 text-blue-100/90 max-w-[180px] truncate" title={row._pengurus}>
+                    {row._pengurus}
                   </td>
                   <td className="px-3 py-2 font-medium text-cyan-200 max-w-[190px] truncate" title={row._desa}>
                     {row._desa}
@@ -1035,7 +1281,7 @@ export default function Graduasi({
             {filteredRows.length === 0 && (
               <tr>
                 <td
-                  colSpan={13}
+                  colSpan={14}
                   className="px-4 py-6 text-center text-blue-200/70"
                 >
                   Belum ada data KPM yang memiliki isi pada header GRADUASI.
