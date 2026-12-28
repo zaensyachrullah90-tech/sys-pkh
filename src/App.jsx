@@ -11,6 +11,7 @@ import PengurusBantuan from "./components/PengurusBantuan";
 import BerkasDrive from "./components/BerkasDrive";
 import Geotagging from "./components/Geotagging";
 import Kegiatan from "./components/Kegiatan";
+import KelompokP2K2 from "./components/KelompokP2K2";
 import Graduasi from "./components/Graduasi";
 import {
   LayoutDashboard,
@@ -20,6 +21,7 @@ import {
   FolderOpen,
   MapPin,
   CalendarDays,
+  Layers,
   GraduationCap,
 } from "lucide-react";
 
@@ -31,6 +33,7 @@ const MENU = [
   { id: "berkas", label: "Berkas", icon: FolderOpen },
   { id: "geotag", label: "Geotag", icon: MapPin },
   { id: "kegiatan", label: "Kegiatan", icon: CalendarDays },
+  { id: "kelompok", label: "Kelompok P2K2", icon: Layers },
   { id: "graduasi", label: "Graduasi", icon: GraduationCap },
 ];
 
@@ -101,6 +104,7 @@ export default function App() {
   const [berkasList, setBerkasList] = useState(() => readLocalArray("ebukbes_berkas"));
   const [geotagList, setGeotagList] = useState(() => readLocalArray("ebukbes_geotags"));
   const [kegiatanList, setKegiatanList] = useState(() => readLocalArray("ebukbes_kegiatan"));
+  const [kelompokList, setKelompokList] = useState(() => readLocalArray("ebukbes_kelompok_p2k2"));
   const [graduasiList, setGraduasiList] = useState(() => readLocalArray("ebukbes_graduasi"));
 
   const [artExtraColumns, setArtExtraColumns] = useState(() => readLocalArray("ebukbes_art_cols"));
@@ -187,6 +191,10 @@ export default function App() {
       setKegiatanList(patch.kegiatanList);
       localStorage.setItem("ebukbes_kegiatan", JSON.stringify(patch.kegiatanList));
     }
+    if (Array.isArray(patch.kelompokList)) {
+      setKelompokList(patch.kelompokList);
+      localStorage.setItem("ebukbes_kelompok_p2k2", JSON.stringify(patch.kelompokList));
+    }
     if (Array.isArray(patch.graduasiList)) {
       setGraduasiList(patch.graduasiList);
       localStorage.setItem("ebukbes_graduasi", JSON.stringify(patch.graduasiList));
@@ -221,6 +229,7 @@ export default function App() {
     const u5 = bind("geotags", setGeotagList, "ebukbes_geotags");
     const u6 = bind("kegiatan", setKegiatanList, "ebukbes_kegiatan");
     const u9 = bind("graduasi", setGraduasiList, "ebukbes_graduasi");
+    const u10 = bind("kelompok_p2k2", setKelompokList, "ebukbes_kelompok_p2k2");
 
     const u7 = onValue(ref(db, "schema/artColumns"), (snap) => {
       const val = snap.val();
@@ -248,6 +257,7 @@ export default function App() {
       u7();
       u8();
       u9();
+      u10();
     };
   }, [user]);
 
@@ -416,6 +426,14 @@ export default function App() {
         <Kegiatan
           kegiatanList={kegiatanList}
           kpmList={enrichedKpmList}
+          onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
+        />
+      )}
+      {tab === "kelompok" && (
+        <KelompokP2K2
+          kpmList={enrichedKpmList}
+          kelompokList={kelompokList}
           onNotify={notifySuccess}
           onLocalSync={handleLocalSync}
         />
