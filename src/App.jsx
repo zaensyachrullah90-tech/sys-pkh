@@ -233,17 +233,19 @@ export default function App() {
 
     const u7 = onValue(ref(db, "schema/artColumns"), (snap) => {
       const val = snap.val();
-      if (Array.isArray(val)) {
-        setArtExtraColumns(val);
-        localStorage.setItem("ebukbes_art_cols", JSON.stringify(val));
+      const arr = Array.isArray(val) ? val : val && typeof val === "object" ? Object.values(val) : [];
+      if (arr.length > 0) {
+        setArtExtraColumns(arr);
+        localStorage.setItem("ebukbes_art_cols", JSON.stringify(arr));
       }
     });
 
     const u8 = onValue(ref(db, "schema/kpmColumns"), (snap) => {
       const val = snap.val();
-      if (Array.isArray(val)) {
-        setKpmExtraColumns(val);
-        localStorage.setItem("ebukbes_cols", JSON.stringify(val));
+      const arr = Array.isArray(val) ? val : val && typeof val === "object" ? Object.values(val) : [];
+      if (arr.length > 0) {
+        setKpmExtraColumns(arr);
+        localStorage.setItem("ebukbes_cols", JSON.stringify(arr));
       }
     });
 
@@ -441,8 +443,11 @@ export default function App() {
       {tab === "graduasi" && (
         <Graduasi
           kpmList={enrichedKpmList}
+          extraColumns={kpmExtraColumns}
+          anggotaList={linkedAnggotaList}
           graduasiList={graduasiList}
           onNotify={notifySuccess}
+          onLocalSync={handleLocalSync}
         />
       )}
     </Layout>
