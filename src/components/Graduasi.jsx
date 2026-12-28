@@ -32,6 +32,7 @@ const NOTES_CACHE_KEY = "ebukbes_graduasi_notes_v1";
 const SIKSNG_CACHE_KEY = "ebukbes_graduasi_siksng_v1";
 const COL_ORDER_CACHE_KEY = "ebukbes_graduasi_col_order_v1";
 const COL_VIS_CACHE_KEY = "ebukbes_graduasi_col_vis_v1";
+const EXTRA_COLS_CACHE_KEY = "ebukbes_cols";
 
 const DEFAULT_COLUMNS = [
   { id: "no", label: "NO", sortKey: null, minW: "56px" },
@@ -74,6 +75,46 @@ function getField(row, keys = []) {
     const val = lowerMap[ck];
     if (val !== undefined && val !== null && String(val).trim() !== "") {
       return String(val).trim();
+    }
+  }
+  return "";
+}
+
+function readRowValueLoose(row, targetHeader) {
+  if (!row || typeof row !== "object") return "";
+  const targetNorm = normalizeKey(targetHeader);
+  if (!targetNorm) return "";
+
+  for (const [k, v] of Object.entries(row)) {
+    if (k.startsWith("_")) continue;
+    if (
+      normalizeKey(k) === targetNorm &&
+      v !== undefined &&
+      v !== null &&
+      String(v).trim() !== ""
+    ) {
+      return String(v).trim();
+    }
+  }
+
+  const containers = [
+    row.extraData,
+    row.customFields,
+    row.fields,
+    row.kolomTambahan,
+    row.data,
+  ];
+  for (const box of containers) {
+    if (!box || typeof box !== "object") continue;
+    for (const [k, v] of Object.entries(box)) {
+      if (
+        normalizeKey(k) === targetNorm &&
+        v !== undefined &&
+        v !== null &&
+        String(v).trim() !== ""
+      ) {
+        return String(v).trim();
+      }
     }
   }
   return "";
@@ -192,10 +233,9 @@ function isBaseGraduasiHeader(header = "") {
     nk === "graduasi" ||
     nk === "statusgraduasi" ||
     nk === "graduasistatus" ||
-    nk === "kategorGraduasi" ||
-    nk === "kategorGraduasi" ||
+    nk === "kategorigraduasi" ||
     nk === "ketgraduasi" ||
-    nk === "keteranganGraduasi"
+    nk === "keterangangraduasi"
   );
 }
 
@@ -225,6 +265,18 @@ export function collectKpmGraduasiEkonomiHeaders(rows = [], extraColumns = []) {
   rows.forEach((row) => {
     if (!row || typeof row !== "object") return;
     Object.keys(row).forEach(pushHeader);
+    const containers = [
+      row.extraData,
+      row.customFields,
+      row.fields,
+      row.kolomTambahan,
+      row.data,
+    ];
+    containers.forEach((box) => {
+      if (box && typeof box === "object") {
+        Object.keys(box).forEach(pushHeader);
+      }
+    });
   });
 
   if (ordered.length === 0) ordered.push("GRADUASI");
@@ -278,11 +330,25 @@ function readCachedVisibility() {
   }
 }
 
+function readCachedExtraCols() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(EXTRA_COLS_CACHE_KEY) || "[]");
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+
 export function classifyGraduasiRow(row) {
   const candidates = [
     getField(row, ["GRADUASI", "graduasi", "STATUS GRADUASI", "graduasiStatus"]),
     ...Object.entries(row || {})
-      .filter(([k, v]) => !k.startsWith("_") && isGraduasiRelatedHeader(k) && String(v ?? "").trim() !== "")
+      .filter(
+        ([k, v]) =>
+          !k.startsWith("_") &&
+          isGraduasiRelatedHeader(k) &&
+          String(v ?? "").trim() !== ""
+      )
       .map(([, v]) => String(v).trim()),
   ];
 
@@ -370,16 +436,40 @@ export default function Graduasi({
 
   const [showColumnManager, setShowColumnManager] = useState(false);
   const [columnOrder, setColumnOrder] = useState(() => readCachedOrder());
-  const [columnVisibility, setColumnVisibility] = useState(() => readCachedVisibility());
+  const [columnVisibility, setColumnVisibility] = useState(() =>
+    readCachedVisibility()
+  );
   const [draggedColId, setDraggedColId] = useState(null);
   const [dragOverColId, setDragOverColId] = useState(null);
 
+  const [schemaCols, setSchemaCols] = useState(() => readCachedExtraCols());
   const [notesMap, setNotesMap] = useState(() => readCachedNotes());
   const [siksngMap, setSiksngMap] = useState(() => readCachedSiksng());
   const [draftNotes, setDraftNotes] = useState({});
   const [savingKey, setSavingKey] = useState(null);
   const [savedKey, setSavedKey] = useState(null);
   const [syncingKey, setSyncingKey] = useState(null);
+
+  useEffect(() => {
+    const schemaRef = ref(db, "schema/kpmColumns");
+    const unsubSchema = onValue(schemaRef, (snap) => {
+      const val = snap.val();
+      const arr = Array.isArray(val)
+        ? val
+        : val && typeof val === "object"
+        ? Object.values(val)
+        : [];
+      if (arr.length > 0) {
+        setSchemaCols(arr);
+        try {
+          localStorage.setItem(EXTRA_COLS_CACHE_KEY, JSON.stringify(arr));
+        } catch {
+          // abaikan error storage
+        }
+      }
+    });
+    return () => unsubSchema();
+  }, []);
 
   useEffect(() => {
     const notesRef = ref(db, "graduasi");
@@ -393,7 +483,11 @@ export default function Graduasi({
           if (item.keterangan !== undefined) {
             nextNotes[key] = String(item.keterangan ?? "");
           }
-          if (item.siksng !== undefined || item.ketSiksng !== undefined || item.status !== undefined) {
+          if (
+            item.siksng !== undefined ||
+            item.ketSiksng !== undefined ||
+            item.status !== undefined
+          ) {
             nextSiksng[key] = {
               siksng: normalizeSiksngStatus(item.siksng),
               ketSiksng: normalizeKetSiksng(item.ketSiksng),
@@ -458,7 +552,8 @@ export default function Graduasi({
           (kk && getField(a, ["NO KK", "noKK"]) === kk);
         return sameParent && (rel.includes("ISTRI") || rel.includes("PASANGAN"));
       });
-      const istri = istriFromRow || getField(istriFromArt, ["NAMA", "nama"]) || "-";
+      const istri =
+        istriFromRow || getField(istriFromArt, ["NAMA", "nama"]) || "-";
 
       const pengurus =
         getField(row, [
@@ -472,14 +567,16 @@ export default function Graduasi({
 
       const desa = resolveDesaGraduasi(row);
 
-      const gradMatch = (Array.isArray(graduasiList) ? graduasiList : []).find((g) => {
-        const gKey = getRowStorageKey(g, -1);
-        return (
-          gKey === rowKey ||
-          (row.id && g.kpmId && String(g.kpmId) === String(row.id)) ||
-          (nik && getField(g, ["NIK", "nik"]) === nik)
-        );
-      });
+      const gradMatch = (Array.isArray(graduasiList) ? graduasiList : []).find(
+        (g) => {
+          const gKey = getRowStorageKey(g, -1);
+          return (
+            gKey === rowKey ||
+            (row.id && g.kpmId && String(g.kpmId) === String(row.id)) ||
+            (nik && getField(g, ["NIK", "nik"]) === nik)
+          );
+        }
+      );
 
       const graduasiVal = getField(row, [
         "GRADUASI",
@@ -492,7 +589,11 @@ export default function Graduasi({
 
       const cachedSiksng = siksngMap[rowKey] || siksngMap[kpmKey] || {};
       const rowSiksngRaw = getField(row, ["SIKSNG", "siksng"]);
-      const rowKetSiksngRaw = getField(row, ["KET SIKSNG", "KET. SIKSNG", "ketSiksng"]);
+      const rowKetSiksngRaw = getField(row, [
+        "KET SIKSNG",
+        "KET. SIKSNG",
+        "ketSiksng",
+      ]);
       const rowStatusRaw = getField(row, ["STATUS", "status", "STATUS KPM"]);
 
       const siksng = normalizeSiksngStatus(
@@ -513,7 +614,9 @@ export default function Graduasi({
 
       return {
         ...row,
-        _gradMatchKeterangan: gradMatch ? getField(gradMatch, ["KETERANGAN", "keterangan"]) : "",
+        _gradMatchKeterangan: gradMatch
+          ? getField(gradMatch, ["KETERANGAN", "keterangan"])
+          : "",
         _rowKey: rowKey,
         _kpmKey: kpmKey,
         _noKK: kk || "-",
@@ -531,12 +634,18 @@ export default function Graduasi({
     });
   }, [kpmList, graduasiList, anggotaList, siksngMap]);
 
+  const mergedExtraColumns = useMemo(() => {
+    const a = Array.isArray(extraColumns) ? extraColumns : [];
+    const b = Array.isArray(schemaCols) ? schemaCols : [];
+    return [...a, ...b];
+  }, [extraColumns, schemaCols]);
+
   const dynamicKpmHeaders = useMemo(
-    () => collectKpmGraduasiEkonomiHeaders(enrichedSourceRows, extraColumns),
-    [enrichedSourceRows, extraColumns]
+    () =>
+      collectKpmGraduasiEkonomiHeaders(enrichedSourceRows, mergedExtraColumns),
+    [enrichedSourceRows, mergedExtraColumns]
   );
 
-  // Kolom tambahan dari KPM yang berkaitan dengan graduasi (di luar header bawaan)
   const extraGraduasiColumns = useMemo(() => {
     return dynamicKpmHeaders
       .filter((h) => !isBaseGraduasiHeader(h))
@@ -575,20 +684,28 @@ export default function Graduasi({
 
   const wilayahOptions = useMemo(() => {
     const setW = new Set(
-      summary.list.map((r) => (r._desa && r._desa !== "-" ? r._desa : "LAINNYA").toUpperCase())
+      summary.list.map((r) =>
+        (r._desa && r._desa !== "-" ? r._desa : "LAINNYA").toUpperCase()
+      )
     );
-    return ["SEMUA", ...Array.from(setW).sort((a, b) => a.localeCompare(b, "id"))];
+    return [
+      "SEMUA",
+      ...Array.from(setW).sort((a, b) => a.localeCompare(b, "id")),
+    ];
   }, [summary.list]);
 
   const extraColFilterOptions = useMemo(() => {
     const vals = new Set();
     summary.list.forEach((r) => {
       extraGraduasiColumns.forEach((col) => {
-        const v = String(r[col.fieldKey] ?? "").trim();
+        const v = readRowValueLoose(r, col.fieldKey);
         if (v && v !== "-") vals.add(v.toUpperCase());
       });
     });
-    return ["SEMUA", ...Array.from(vals).sort((a, b) => a.localeCompare(b, "id"))];
+    return [
+      "SEMUA",
+      ...Array.from(vals).sort((a, b) => a.localeCompare(b, "id")),
+    ];
   }, [summary.list, extraGraduasiColumns]);
 
   const getKeteranganValue = (row) => {
@@ -599,7 +716,9 @@ export default function Graduasi({
     if (Object.prototype.hasOwnProperty.call(notesMap, key)) {
       return notesMap[key];
     }
-    return row._gradMatchKeterangan || getField(row, ["KETERANGAN", "keterangan"]);
+    return (
+      row._gradMatchKeterangan || getField(row, ["KETERANGAN", "keterangan"])
+    );
   };
 
   const handleSort = (columnKey) => {
@@ -669,7 +788,10 @@ export default function Graduasi({
     } catch {
       // abaikan error storage
     }
-    onNotify?.("Layout Direset", "Urutan & visibilitas header graduasi dikembalikan ke default.");
+    onNotify?.(
+      "Layout Direset",
+      "Urutan & visibilitas header graduasi dikembalikan ke default."
+    );
   };
 
   const syncSiksngAndStatusToKpm = async (row, nextSiksng, nextKetSiksng) => {
@@ -783,7 +905,10 @@ export default function Graduasi({
       window.setTimeout(() => {
         setSavedKey((cur) => (cur === key ? null : cur));
       }, 1800);
-      onNotify?.("Catatan Tersimpan", `Catatan ${row._kepalaKeluarga} diperbarui.`);
+      onNotify?.(
+        "Catatan Tersimpan",
+        `Catatan ${row._kepalaKeluarga} diperbarui.`
+      );
     } catch {
       onNotify?.(
         "Cache Lokal",
@@ -809,11 +934,14 @@ export default function Graduasi({
       const okExtra =
         extraColFilter === "SEMUA" ||
         extraGraduasiColumns.some(
-          (col) => String(r[col.fieldKey] ?? "").trim().toUpperCase() === extraColFilter
+          (col) =>
+            readRowValueLoose(r, col.fieldKey).toUpperCase() === extraColFilter
         );
 
       const ket = getKeteranganValue(r);
-      const dynText = extraGraduasiColumns.map((col) => r[col.fieldKey] ?? "").join(" ");
+      const dynText = extraGraduasiColumns
+        .map((col) => readRowValueLoose(r, col.fieldKey))
+        .join(" ");
       const hay = [
         r._noKK,
         r._nik,
@@ -838,7 +966,7 @@ export default function Graduasi({
     const getSortValue = (row, key) => {
       if (key && key.startsWith("dyn_")) {
         const matchCol = extraGraduasiColumns.find((c) => c.sortKey === key);
-        return matchCol ? row[matchCol.fieldKey] : "";
+        return matchCol ? readRowValueLoose(row, matchCol.fieldKey) : "";
       }
       switch (key) {
         case "noKK":
@@ -940,7 +1068,7 @@ export default function Graduasi({
           "KET GRADUASI": r._ketGraduasi || "-",
         };
         extraGraduasiColumns.forEach((col) => {
-          base[col.label] = r[col.fieldKey] ?? "-";
+          base[col.label] = readRowValueLoose(r, col.fieldKey) || "-";
         });
         base.SIKSNG = r._siksng;
         base["KET SIKSNG"] = r._ketSiksng || "-";
@@ -979,9 +1107,12 @@ export default function Graduasi({
   };
 
   const badgeTone = (kategori) => {
-    if (kategori === "PPSE") return "bg-purple-500/20 text-purple-200 border-purple-400/35";
-    if (kategori === "MANDIRI") return "bg-emerald-500/20 text-emerald-200 border-emerald-400/35";
-    if (kategori === "ALAMI") return "bg-sky-500/20 text-sky-200 border-sky-400/35";
+    if (kategori === "PPSE")
+      return "bg-purple-500/20 text-purple-200 border-purple-400/35";
+    if (kategori === "MANDIRI")
+      return "bg-emerald-500/20 text-emerald-200 border-emerald-400/35";
+    if (kategori === "ALAMI")
+      return "bg-sky-500/20 text-sky-200 border-sky-400/35";
     return "bg-amber-400/20 text-amber-200 border-amber-400/35";
   };
 
@@ -1001,7 +1132,9 @@ export default function Graduasi({
   };
 
   const cardRing = (kat) =>
-    kategoriFilter === kat ? "ring-2 ring-amber-300 scale-[1.01]" : "hover:brightness-110";
+    kategoriFilter === kat
+      ? "ring-2 ring-amber-300 scale-[1.01]"
+      : "hover:brightness-110";
 
   const renderCell = (col, row, idx) => {
     const key = row._rowKey;
@@ -1020,31 +1153,46 @@ export default function Graduasi({
         return <td className="px-3 py-2 font-mono text-[11px]">{row._nik}</td>;
       case "nama":
         return (
-          <td className="px-3 py-2 font-semibold text-white max-w-[220px] truncate" title={row._kepalaKeluarga}>
+          <td
+            className="px-3 py-2 font-semibold text-white max-w-[220px] truncate"
+            title={row._kepalaKeluarga}
+          >
             {row._kepalaKeluarga}
           </td>
         );
       case "istri":
         return (
-          <td className="px-3 py-2 text-blue-100/90 max-w-[180px] truncate" title={row._istri}>
+          <td
+            className="px-3 py-2 text-blue-100/90 max-w-[180px] truncate"
+            title={row._istri}
+          >
             {row._istri}
           </td>
         );
       case "pengurus":
         return (
-          <td className="px-3 py-2 text-blue-100/90 max-w-[180px] truncate" title={row._pengurus}>
+          <td
+            className="px-3 py-2 text-blue-100/90 max-w-[180px] truncate"
+            title={row._pengurus}
+          >
             {row._pengurus}
           </td>
         );
       case "desa":
         return (
-          <td className="px-3 py-2 font-medium text-cyan-200 max-w-[190px] truncate" title={row._desa}>
+          <td
+            className="px-3 py-2 font-medium text-cyan-200 max-w-[190px] truncate"
+            title={row._desa}
+          >
             {row._desa}
           </td>
         );
       case "graduasi":
         return (
-          <td className="px-3 py-2 text-blue-100/90 max-w-[180px] truncate" title={row._graduasi}>
+          <td
+            className="px-3 py-2 text-blue-100/90 max-w-[180px] truncate"
+            title={row._graduasi}
+          >
             {row._graduasi || "-"}
           </td>
         );
@@ -1161,10 +1309,12 @@ export default function Graduasi({
           </td>
         );
       default: {
-        const val = col.fieldKey ? row[col.fieldKey] : "";
-        const display = val !== undefined && val !== null && String(val).trim() !== "" ? String(val) : "-";
+        const display = readRowValueLoose(row, col.fieldKey) || "-";
         return (
-          <td className="px-3 py-2 text-cyan-100 max-w-[200px] truncate" title={display}>
+          <td
+            className="px-3 py-2 text-cyan-100 max-w-[200px] truncate"
+            title={display}
+          >
             {display}
           </td>
         );
@@ -1181,7 +1331,9 @@ export default function Graduasi({
             Graduasi KPM
           </h2>
           <p className="text-xs text-blue-200/80">
-            Mengambil semua kolom terkait graduasi dari Data KPM ({dynamicKpmHeaders.join(", ")}). Drag header untuk menggeser urutan kolom.
+            Mengambil semua kolom terkait graduasi dari Data KPM (
+            {dynamicKpmHeaders.join(", ")}). Drag header untuk menggeser urutan
+            kolom.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -1190,7 +1342,8 @@ export default function Graduasi({
             onClick={() => setShowColumnManager((prev) => !prev)}
             className="px-3 py-2 rounded-xl bg-cyan-600/90 hover:bg-cyan-500 text-white text-xs font-semibold inline-flex items-center gap-1"
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" /> Atur Header ({visibleColumns.length})
+            <SlidersHorizontal className="w-3.5 h-3.5" /> Atur Header (
+            {visibleColumns.length})
           </button>
           <button
             type="button"
@@ -1203,7 +1356,10 @@ export default function Graduasi({
             type="button"
             onClick={() => {
               exportRowsToExcel(mappedExportRows, exportColumns);
-              onNotify?.("Export XLSX", `${mappedExportRows.length} data graduasi diekspor.`);
+              onNotify?.(
+                "Export XLSX",
+                `${mappedExportRows.length} data graduasi diekspor.`
+              );
             }}
             className="px-3 py-2 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1"
           >
@@ -1213,7 +1369,10 @@ export default function Graduasi({
             type="button"
             onClick={() => {
               exportRowsToCSV(mappedExportRows, exportColumns);
-              onNotify?.("Export CSV", `${mappedExportRows.length} data graduasi diekspor.`);
+              onNotify?.(
+                "Export CSV",
+                `${mappedExportRows.length} data graduasi diekspor.`
+              );
             }}
             className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-blue-100 text-xs font-semibold"
           >
@@ -1227,7 +1386,8 @@ export default function Graduasi({
         <div className="p-4 rounded-2xl bg-[#0B2246] border border-cyan-400/30 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-bold text-cyan-200">
-              Atur Kolom Graduasi (Centang untuk tampilkan/sembunyikan · Drag chip untuk geser urutan)
+              Atur Kolom Graduasi (Centang untuk tampilkan/sembunyikan · Drag
+              chip untuk geser urutan)
             </div>
             <button
               type="button"
@@ -1281,15 +1441,21 @@ export default function Graduasi({
           type="button"
           onClick={() => setKategoriFilter("SEMUA")}
           className={`text-left p-4 rounded-2xl bg-gradient-to-br from-amber-400/20 to-orange-500/10 border border-amber-400/30 transition ${
-            kategoriFilter === "SEMUA" ? "ring-2 ring-amber-300" : "hover:brightness-110"
+            kategoriFilter === "SEMUA"
+              ? "ring-2 ring-amber-300"
+              : "hover:brightness-110"
           }`}
         >
           <div className="flex items-center justify-between text-[11px] text-amber-200">
             <span>Total Graduasi</span>
             <GraduationCap className="w-4 h-4" />
           </div>
-          <div className="text-2xl font-extrabold text-white mt-1 tabular-nums">{summary.total}</div>
-          <div className="text-[10px] text-amber-200/75">Klik: Tampilkan semua</div>
+          <div className="text-2xl font-extrabold text-white mt-1 tabular-nums">
+            {summary.total}
+          </div>
+          <div className="text-[10px] text-amber-200/75">
+            Klik: Tampilkan semua
+          </div>
         </button>
 
         <button
@@ -1303,8 +1469,12 @@ export default function Graduasi({
             <span>PPSE</span>
             <Layers className="w-4 h-4" />
           </div>
-          <div className="text-2xl font-extrabold text-purple-200 mt-1 tabular-nums">{summary.ppse}</div>
-          <div className="text-[10px] text-purple-200/75">{summary.pctPpse}% · Klik filter</div>
+          <div className="text-2xl font-extrabold text-purple-200 mt-1 tabular-nums">
+            {summary.ppse}
+          </div>
+          <div className="text-[10px] text-purple-200/75">
+            {summary.pctPpse}% · Klik filter
+          </div>
         </button>
 
         <button
@@ -1318,8 +1488,12 @@ export default function Graduasi({
             <span>Mandiri</span>
             <Award className="w-4 h-4" />
           </div>
-          <div className="text-2xl font-extrabold text-emerald-200 mt-1 tabular-nums">{summary.mandiri}</div>
-          <div className="text-[10px] text-emerald-200/75">{summary.pctMandiri}% · Klik filter</div>
+          <div className="text-2xl font-extrabold text-emerald-200 mt-1 tabular-nums">
+            {summary.mandiri}
+          </div>
+          <div className="text-[10px] text-emerald-200/75">
+            {summary.pctMandiri}% · Klik filter
+          </div>
         </button>
 
         <button
@@ -1333,8 +1507,12 @@ export default function Graduasi({
             <span>Alami</span>
             <Leaf className="w-4 h-4" />
           </div>
-          <div className="text-2xl font-extrabold text-sky-200 mt-1 tabular-nums">{summary.alami}</div>
-          <div className="text-[10px] text-sky-200/75">{summary.pctAlami}% · Klik filter</div>
+          <div className="text-2xl font-extrabold text-sky-200 mt-1 tabular-nums">
+            {summary.alami}
+          </div>
+          <div className="text-[10px] text-sky-200/75">
+            {summary.pctAlami}% · Klik filter
+          </div>
         </button>
 
         <button
@@ -1348,8 +1526,12 @@ export default function Graduasi({
             <span>Lainnya / Proses</span>
             <Sparkles className="w-4 h-4" />
           </div>
-          <div className="text-2xl font-extrabold text-white mt-1 tabular-nums">{summary.lainnya}</div>
-          <div className="text-[10px] text-slate-300/75">{summary.pctLainnya}% · Klik filter</div>
+          <div className="text-2xl font-extrabold text-white mt-1 tabular-nums">
+            {summary.lainnya}
+          </div>
+          <div className="text-[10px] text-slate-300/75">
+            {summary.pctLainnya}% · Klik filter
+          </div>
         </button>
       </div>
 
@@ -1429,7 +1611,9 @@ export default function Graduasi({
           </select>
           <button
             type="button"
-            onClick={() => setSortDir((prev) => (prev === "asc" ? "desc" : "asc"))}
+            onClick={() =>
+              setSortDir((prev) => (prev === "asc" ? "desc" : "asc"))
+            }
             className="px-3 py-2 rounded-xl bg-[#0B2246] hover:bg-blue-900/60 border border-cyan-400/35 text-xs text-white font-semibold inline-flex items-center gap-1 shrink-0"
           >
             {sortDir === "asc" ? (
@@ -1466,8 +1650,14 @@ export default function Graduasi({
                   onClick={() => handleSort(col.sortKey)}
                   style={col.minW ? { minWidth: col.minW } : undefined}
                   className={`px-3 py-2.5 border-b border-blue-300/15 select-none transition ${
-                    col.sortKey ? "cursor-pointer hover:bg-blue-900/40" : "cursor-grab"
-                  } ${dragOverColId === col.id ? "bg-amber-500/25 outline outline-1 outline-amber-300" : ""}`}
+                    col.sortKey
+                      ? "cursor-pointer hover:bg-blue-900/40"
+                      : "cursor-grab"
+                  } ${
+                    dragOverColId === col.id
+                      ? "bg-amber-500/25 outline outline-1 outline-amber-300"
+                      : ""
+                  }`}
                   title="Drag untuk geser header · Klik untuk urutkan"
                 >
                   <span className="inline-flex items-center gap-1">
@@ -1481,15 +1671,23 @@ export default function Graduasi({
           </thead>
           <tbody className="divide-y divide-blue-200/10">
             {filteredRows.map((row, idx) => (
-              <tr key={row._rowKey || idx} className="hover:bg-blue-500/10 align-middle">
+              <tr
+                key={row._rowKey || idx}
+                className="hover:bg-blue-500/10 align-middle"
+              >
                 {visibleColumns.map((col) => (
-                  <React.Fragment key={col.id}>{renderCell(col, row, idx)}</React.Fragment>
+                  <React.Fragment key={col.id}>
+                    {renderCell(col, row, idx)}
+                  </React.Fragment>
                 ))}
               </tr>
             ))}
             {filteredRows.length === 0 && (
               <tr>
-                <td colSpan={visibleColumns.length || 1} className="px-4 py-6 text-center text-blue-200/70">
+                <td
+                  colSpan={visibleColumns.length || 1}
+                  className="px-4 py-6 text-center text-blue-200/70"
+                >
                   Belum ada data KPM yang memiliki isi pada header GRADUASI.
                 </td>
               </tr>
@@ -1500,4 +1698,3 @@ export default function Graduasi({
     </div>
   );
 }
-```[cite: 7]
