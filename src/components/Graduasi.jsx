@@ -18,6 +18,7 @@ import {
   GripVertical,
   SlidersHorizontal,
   RotateCcw,
+  AlertTriangle,
 } from "lucide-react";
 import { exportRowsToExcel, exportRowsToCSV } from "../services/excelService";
 import {
@@ -167,6 +168,9 @@ function isValidKetGraduasiString(val) {
 }
 
 function resolveKetGraduasi(row) {
+  if (row && typeof row._ketGraduasi === "string" && row._ketGraduasi.trim()) {
+    return row._ketGraduasi.trim();
+  }
   const { years } = calculateMasaKepesertaan(row, getKpmCellValue);
   const computed = calculateKetGraduasi(row, getKpmCellValue, years);
 
@@ -340,19 +344,14 @@ function readCachedExtraCols() {
 }
 
 export function classifyGraduasiRow(row) {
-  const candidates = [
-    getField(row, ["GRADUASI", "graduasi", "STATUS GRADUASI", "graduasiStatus"]),
-    ...Object.entries(row || {})
-      .filter(
-        ([k, v]) =>
-          !k.startsWith("_") &&
-          isGraduasiRelatedHeader(k) &&
-          String(v ?? "").trim() !== ""
-      )
-      .map(([, v]) => String(v).trim()),
-  ];
-
-  const raw = candidates.join(" ").toUpperCase().trim();
+  const raw = getField(row, [
+    "GRADUASI",
+    "graduasi",
+    "STATUS GRADUASI",
+    "graduasiStatus",
+  ])
+    .toUpperCase()
+    .trim();
 
   if (
     !raw ||
@@ -378,16 +377,28 @@ export function summarizeGraduasiRows(rows = []) {
   let mandiri = 0;
   let alami = 0;
   let lainnya = 0;
+  let bisaGraduasi = 0;
 
   const list = rows
     .map((row) => {
-      const kategori = classifyGraduasiRow(row);
-      if (!kategori) return null;
+      const ketGraduasi = resolveKetGraduasi(row);
+      const isMerah = isGraduasiTextEligible(ketGraduasi);
+      const classified = classifyGraduasiRow(row);
+
+      if (!classified && !isMerah) return null;
+
+      const kategori = classified || "BISA GRADUASI";
+      if (isMerah) bisaGraduasi += 1;
       if (kategori === "PPSE") ppse += 1;
       else if (kategori === "MANDIRI") mandiri += 1;
       else if (kategori === "ALAMI") alami += 1;
       else lainnya += 1;
-      return { ...row, kategoriGraduasi: kategori };
+
+      return {
+        ...row,
+        kategoriGraduasi: kategori,
+        _isBisaGraduasiMerah: isMerah,
+      };
     })
     .filter(Boolean);
 
@@ -401,10 +412,12 @@ export function summarizeGraduasiRows(rows = []) {
     mandiri,
     alami,
     lainnya,
+    bisaGraduasi,
     pctPpse: pct(ppse),
     pctMandiri: pct(mandiri),
     pctAlami: pct(alami),
     pctLainnya: pct(lainnya),
+    pctBisaGraduasi: pct(bisaGraduasi),
   };
 }
 
@@ -927,7 +940,11 @@ export default function Graduasi({
     const q = search.trim().toLowerCase();
     const filtered = summary.list.filter((r) => {
       const okKat =
-        kategoriFilter === "SEMUA" || r.kategoriGraduasi === kategoriFilter;
+        kategoriFilter === "SEMUA"
+          ? true
+          : kategoriFilter === "MERAH"
+          ? Boolean(r._isBisaGraduasiMerah)
+          : r.kategoriGraduasi === kategoriFilter;
       const wil = (r._desa && r._desa !== "-" ? r._desa : "LAINNYA").toUpperCase();
       const okWil = wilayahFilter === "SEMUA" || wil === wilayahFilter;
 
@@ -1099,7 +1116,7 @@ export default function Graduasi({
       <style>body{font-family:Arial,sans-serif;font-size:11px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #cbd5e1;padding:5px;text-align:left;white-space:nowrap}th{background:#0f294a;color:#fff}</style>
       </head><body>
       <h3>Rekap KPM Graduasi (${filteredRows.length} Data)</h3>
-      <p>Total: ${summary.total} | PPSE: ${summary.ppse} | Mandiri: ${summary.mandiri} | Alami: ${summary.alami} | Lainnya: ${summary.lainnya}</p>
+      <p>Total: ${summary.total} | Bisa Graduasi (Merah): ${summary.bisaGraduasi} | PPSE: ${summary.ppse} | Mandiri: ${summary.mandiri} | Alami: ${summary.alami} | Lainnya: ${summary.lainnya}</p>
       <table><thead><tr>${headersHtml}</tr></thead><tbody>${rowsHtml}</tbody></table>
       <script>window.onload=()=>window.print();</script></body></html>
     `);
@@ -1113,6 +1130,8 @@ export default function Graduasi({
       return "bg-emerald-500/20 text-emerald-200 border-emerald-400/35";
     if (kategori === "ALAMI")
       return "bg-sky-500/20 text-sky-200 border-sky-400/35";
+    if (kategori === "BISA GRADUASI")
+      return "bg-rose-500/25 text-rose-200 border-rose-400/40";
     return "bg-amber-400/20 text-amber-200 border-amber-400/35";
   };
 
@@ -1331,9 +1350,7 @@ export default function Graduasi({
             Graduasi KPM
           </h2>
           <p className="text-xs text-blue-200/80">
-            Mengambil semua kolom terkait graduasi dari Data KPM (
-            {dynamicKpmHeaders.join(", ")}). Drag header untuk menggeser urutan
-            kolom.
+            Mengambil data KPM yang sudah graduasi maupun yang <b>bisa digraduasi (merah)</b>, serta kolom dinamis ({dynamicKpmHeaders.join(", ")}). Drag header untuk menggeser urutan kolom.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -1436,7 +1453,7 @@ export default function Graduasi({
       )}
 
       {/* Kartu Ringkasan (Klik untuk Filter) */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
         <button
           type="button"
           onClick={() => setKategoriFilter("SEMUA")}
@@ -1455,6 +1472,25 @@ export default function Graduasi({
           </div>
           <div className="text-[10px] text-amber-200/75">
             Klik: Tampilkan semua
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => toggleCardFilter("MERAH")}
+          className={`text-left p-4 rounded-2xl bg-gradient-to-br from-rose-500/25 to-red-600/10 border border-rose-400/35 transition ${cardRing(
+            "MERAH"
+          )}`}
+        >
+          <div className="flex items-center justify-between text-[11px] text-rose-200">
+            <span>Bisa Graduasi</span>
+            <AlertTriangle className="w-4 h-4" />
+          </div>
+          <div className="text-2xl font-extrabold text-rose-200 mt-1 tabular-nums">
+            {summary.bisaGraduasi}
+          </div>
+          <div className="text-[10px] text-rose-200/75">
+            {summary.pctBisaGraduasi}% · Merah
           </div>
         </button>
 
@@ -1552,9 +1588,11 @@ export default function Graduasi({
           className="px-3 py-2 rounded-xl bg-[#0B2246] border border-blue-300/25 text-xs text-white"
         >
           <option value="SEMUA">Semua Kategori</option>
+          <option value="MERAH">Bisa Graduasi (Merah)</option>
           <option value="PPSE">PPSE</option>
           <option value="MANDIRI">MANDIRI</option>
           <option value="ALAMI">ALAMI</option>
+          <option value="BISA GRADUASI">BISA GRADUASI</option>
           <option value="LAINNYA">LAINNYA</option>
         </select>
         <select
@@ -1688,7 +1726,7 @@ export default function Graduasi({
                   colSpan={visibleColumns.length || 1}
                   className="px-4 py-6 text-center text-blue-200/70"
                 >
-                  Belum ada data KPM yang memiliki isi pada header GRADUASI.
+                  Belum ada data KPM yang memenuhi kriteria graduasi / bisa digraduasi.
                 </td>
               </tr>
             )}
